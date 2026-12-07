@@ -8,7 +8,9 @@ use Illuminate\Support\Facades\Log;
 use Kukux\DigitalSignature\Agent\AgentPairingService;
 use Kukux\DigitalSignature\Contracts\PersonnelDirectory;
 use Kukux\DigitalSignature\Hub\Personnel;
+use Kukux\DigitalSignature\Hub\Sessions\HubSessions;
 use Kukux\DigitalSignature\Models\HubBlock;
+use Kukux\DigitalSignature\Models\HubSession;
 use Kukux\DigitalSignature\Models\Identity;
 use Kukux\DigitalSignature\Models\SignatureAudit;
 use Kukux\DigitalSignature\Models\SigningDevice;
@@ -314,6 +316,7 @@ class IdentityService
             $userId = (int) $identity->user_id;
 
             DB::transaction(function () use ($identity, $userId, $actorId) {
+                app(HubSessions::class)->revokeForUser($userId, HubSession::SEPARATED, $actorId);
                 $this->releaseDevices($userId, $actorId);
                 $identity->update(['status' => Identity::SEPARATED, 'retired_reason' => 'separated']);
 
@@ -339,6 +342,8 @@ class IdentityService
     {
         $identity = $this->ensure($userId);
         $identity->update(['status' => Identity::RETIRED, 'retired_reason' => $reason]);
+
+        app(HubSessions::class)->revokeForUser($userId, $reason === 'transferred' ? HubSession::TRANSFERRED : substr($reason, 0, 30), $actorId);
 
         if ($user = $this->accounts->find($userId)) {
             $this->accounts->vacate($user, 'retired');

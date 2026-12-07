@@ -3,6 +3,7 @@
 namespace Kukux\DigitalSignature\Hub\Identity;
 
 use Illuminate\Support\Str;
+use Kukux\DigitalSignature\Models\RfidCard;
 use Kukux\DigitalSignature\Models\SignatureAudit;
 use Kukux\DigitalSignature\Models\SigningDevice;
 
@@ -22,8 +23,12 @@ final class AuditPresenter
         SignatureAudit::AGENT_PAIRED       => 'Paired a computer',
         SignatureAudit::AGENT_REBOUND      => 'Re-paired a computer',
         SignatureAudit::AGENT_RELEASED     => 'Computer released',
+        SignatureAudit::AGENT_UNPAIRED     => 'Computer unpaired',
         SignatureAudit::AGENT_CERTIFICATE_REVOKED => 'Certificate revoked',
         SignatureAudit::AGENT_APPROVED     => 'Approved on computer',
+        SignatureAudit::RFID_BOUND         => 'Bound UPLB ID card',
+        SignatureAudit::RFID_REVOKED       => 'UPLB ID card revoked',
+        SignatureAudit::RFID_VERIFIED      => 'UPLB ID card verified in person',
         SignatureAudit::IDENTITY_CLAIMED   => 'Claimed identity',
         SignatureAudit::IDENTITY_VERIFIED  => 'Identity verified',
         SignatureAudit::IDENTITY_REJECTED  => 'Identity rejected',
@@ -34,6 +39,8 @@ final class AuditPresenter
         SignatureAudit::LOGIN_APPROVED     => 'Signed in',
         SignatureAudit::LOGIN_REJECTED     => 'Sign-in declined',
         SignatureAudit::BREAK_GLASS_USED   => 'Break-glass sign-in',
+        SignatureAudit::LOGIN_AGENT_OPEN   => 'Opened from computer',
+        SignatureAudit::HUB_SESSIONS_REVOKED => 'Signed out of browsers',
         SignatureAudit::HUB_SIGN_REQUESTED => 'Sign request',
         SignatureAudit::HUB_SIGN_REFUSED   => 'Sign request refused',
         SignatureAudit::HUB_SIGNED         => 'Signed',
@@ -100,7 +107,10 @@ final class AuditPresenter
             $device ? $device->displayName().' ('.$device->deviceType()->label().', '.$device->protectionLabel().')' : null,
             $context['presence'] ?? ($device?->user_presence ? ($device->platform === 'Windows' ? 'Windows Hello' : 'Touch ID') : null),
             isset($context['purpose']) ? 'proof: '.$context['purpose'] : null,
+            isset($context['card_hint']) ? RfidCard::describe((string) $context['card_hint'], $context['card_assurance'] ?? null)
+                .(isset($context['card_transport']) ? ', '.RfidCard::transportLabel($context['card_transport']) : '') : null,
             isset($context['specimen_hash']) ? 'specimen '.Str::limit((string) $context['specimen_hash'], 12, '…') : null,
+            self::source($context['source'] ?? null),
             $audit->actor_type && $audit->actor_type !== 'user' ? $audit->actor_type : null,
         ])->filter(fn ($v) => filled($v))->join(' · ');
     }
@@ -114,11 +124,23 @@ final class AuditPresenter
             SignatureAudit::LOGIN_REJECTED, SignatureAudit::TRANSFER_REJECTED, SignatureAudit::IDENTITY_REJECTED,
             SignatureAudit::HUB_SIGN_REFUSED, SignatureAudit::HUB_SIGN_DECLINED, SignatureAudit::REQUEST_DECLINED
                 => 'Refused'.($reason ? " ({$reason})" : ''),
-            SignatureAudit::SIGNATURE_REVOKED, SignatureAudit::AGENT_RELEASED, SignatureAudit::IDENTITY_SEPARATED
+            SignatureAudit::SIGNATURE_REVOKED, SignatureAudit::AGENT_RELEASED, SignatureAudit::AGENT_UNPAIRED, SignatureAudit::IDENTITY_SEPARATED, SignatureAudit::RFID_REVOKED, SignatureAudit::HUB_SESSIONS_REVOKED
                 => 'Revoked'.($reason ? " ({$reason})" : ''),
             SignatureAudit::TRANSFER_REQUESTED, SignatureAudit::HUB_SIGN_REQUESTED, SignatureAudit::IDENTITY_CLAIMED
                 => 'Pending',
+            SignatureAudit::LOGIN_AGENT_OPEN
+                => isset($context['refused']) ? 'Refused ('.$context['refused'].')' : 'Approved',
             default => ($context['status'] ?? null) === 'expired' ? 'Expired' : 'Approved',
+        };
+    }
+
+    /** Where an unpair came from: "from the computer" (the agent) or "from the web". */
+    private static function source(mixed $source): ?string
+    {
+        return match ($source) {
+            'agent' => 'from the computer',
+            'web'   => 'from the web',
+            default => null,
         };
     }
 

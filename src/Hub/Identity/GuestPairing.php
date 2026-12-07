@@ -9,8 +9,10 @@ use InvalidArgumentException;
 use Kukux\DigitalSignature\Agent\AgentPairingService;
 use Kukux\DigitalSignature\Agent\AgentServer;
 use Kukux\DigitalSignature\Exceptions\UnregisteredDeviceException;
+use Kukux\DigitalSignature\Hub\Sessions\HubSessions;
 use Kukux\DigitalSignature\Models\AgentPairing;
 use Kukux\DigitalSignature\Models\HubBlock;
+use Kukux\DigitalSignature\Models\HubSession;
 use Kukux\DigitalSignature\Models\Identity;
 use Kukux\DigitalSignature\Models\SigningDevice;
 
@@ -26,8 +28,9 @@ use Kukux\DigitalSignature\Models\SigningDevice;
  *     identity carries that browser's BrowserBinding hash;
  *   - computers refused after a rejected claim (HubBlock, R8);
  *   - a per-IP limit on starting (R10);
- *   - on confirm, the browser is signed in as the provisional account, and
- *     EnsureIdentified sends it to "Who are you?".
+ *   - on confirm, the browser is signed in as the provisional account, with
+ *     a hub session tied to the computer (HubSessions), and EnsureIdentified
+ *     sends it to "Who are you?".
  */
 class GuestPairing
 {
@@ -122,6 +125,9 @@ class GuestPairing
 
         Auth::loginUsingId((int) $pairing->user_id);
         $session->regenerate();
+
+        // A hub session tied to the computer just paired (docs/hub/sessions.md).
+        app(HubSessions::class)->start($session, (int) $pairing->user_id, $device, HubSession::VIA_PAIRING, request()->ip(), request()->userAgent());
 
         return $device;
     }
