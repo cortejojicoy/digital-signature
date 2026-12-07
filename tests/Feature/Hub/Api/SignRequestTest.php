@@ -155,6 +155,24 @@ it('refuses people who cannot sign', function (Closure $arrange, string $error) 
     ]), 'certificate_revoked'],
 ]);
 
+it('refuses a person without a bound UPLB ID when signing needs one', function () {
+    config([
+        'signature.devices.agent.enabled'          => true,
+        'signature.devices.rfid.enabled'           => true,
+        'signature.devices.rfid.require_for_signing' => true,
+        'signature.devices.rfid.salt'              => rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '='),
+        'signature.devices.rfid.pepper'            => 'test-pepper',
+    ]);
+    $app = $this->registerApp();
+    $specimen = $this->signer();
+
+    $this->postJson('/signature/hub/api/v1/sign-requests', signRequestBody($specimen), $this->bearer($this->appToken($app['app'])))
+        ->assertStatus(409)
+        ->assertJson(['error' => 'card_not_bound']);
+
+    expect(AgentJob::count())->toBe(0)->and(HubSignRequest::count())->toBe(0);
+});
+
 it('returns the same request for the same idempotency key', function () {
     $app = $this->registerApp();
     $specimen = $this->signer();

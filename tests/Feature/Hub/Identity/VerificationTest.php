@@ -8,6 +8,7 @@ use Kukux\DigitalSignature\Hub\Specimens\HubRevocation;
 use Kukux\DigitalSignature\Hub\Webhooks\HubNotifier;
 use Kukux\DigitalSignature\Models\HubBlock;
 use Kukux\DigitalSignature\Models\Identity;
+use Kukux\DigitalSignature\Models\RfidCard;
 use Kukux\DigitalSignature\Models\SignatureAudit;
 use Kukux\DigitalSignature\Tests\Feature\Hub\HubIdentityTestCase;
 use Livewire\Livewire;
@@ -118,4 +119,33 @@ it('separates a person when HR says they left', function () {
         ->and($this->agent['device']->fresh()->isActive())->toBeFalse()
         ->and(app(IdentityService::class)->userIdFor('p-juan-dela-cruz'))->toBeNull()
         ->and(SignatureAudit::where('event', SignatureAudit::IDENTITY_SEPARATED)->exists())->toBeTrue();
+});
+
+it('verifies a UPLB ID card in person and revokes it from the per-person page', function () {
+    config([
+        'signature.devices.rfid.enabled' => true,
+        'signature.devices.rfid.salt'    => rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '='),
+        'signature.devices.rfid.pepper'  => 'test-pepper',
+    ]);
+
+    $card = RfidCard::create([
+        'user_id' => $this->juan->id, 'digest_hmac' => str_repeat('ab', 32), 'hint' => '63F2',
+        'card_type' => 'mifare_classic_1k', 'transport' => 'pcsc', 'device_id' => $this->agent['device']->id,
+        'bound_at' => now(),
+    ]);
+
+    $this->actingAs($this->admin);
+
+    Livewire::test(PersonnelProfile::class, ['key' => 'p-juan-dela-cruz'])
+        ->assertSee('UPLB ID cards')
+        ->assertSee('63F2')
+        ->assertSee('Verify in person')
+        ->call('verifyCard', $card->id)
+        ->assertDontSee('Verify in person')
+        ->call('revokeCard', $card->id);
+
+    expect($card->fresh()->assurance)->toBe('in_person')
+        ->and($card->fresh()->verified_by)->toBe($this->admin->id)
+        ->and($card->fresh()->revoked_reason)->toBe('admin')
+        ->and(SignatureAudit::where('event', SignatureAudit::RFID_REVOKED)->exists())->toBeTrue();
 });
