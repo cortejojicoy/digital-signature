@@ -7,6 +7,7 @@ use JsonException;
 use Junges\Kafka\Contracts\ConsumerMessage;
 use Junges\Kafka\Facades\Kafka;
 use Kukux\DigitalSignature\Client\HubClientSessions;
+use Kukux\DigitalSignature\Client\HubSignatureEvents;
 use Throwable;
 
 /**
@@ -20,6 +21,12 @@ use Throwable;
  * At least once: an offset is committed only after its message is handled,
  * and a redelivered event id is skipped (HubClientSessions::handle). A body
  * that isn't JSON is logged and skipped, since retrying can't fix it.
+ *
+ * With SIGNATURE_HUB_CONSUME_SIGNATURES=true it also reads the signature
+ * topic (signature.*, person.separated) and does what those webhooks would
+ * (HubSignatureEvents). Turn it on together with
+ * `signature:hub-app-delivery <this app> kafka` at the hub, which stops the
+ * webhooks for them.
  */
 class HubConsumeCommand extends Command
 {
@@ -31,7 +38,9 @@ class HubConsumeCommand extends Command
 
     private int $ended = 0;
 
-    public function handle(HubClientSessions $sessions): int
+    private int $signatureEvents = 0;
+
+    public function handle(HubClientSessions $sessions, HubSignatureEvents $signatures): int
     {
         if (! class_exists(Kafka::class)) {
             $this->components->error('signature:hub-consume needs mateusjunges/laravel-kafka: composer require mateusjunges/laravel-kafka');
@@ -48,16 +57,22 @@ class HubConsumeCommand extends Command
             return self::FAILURE;
         }
 
+        $topics = [$topic];
+
+        if (config('signature.hub.consumer.signatures', false)) {
+            $topics[] = (string) (config('signature.hub.consumer.signature_topic') ?: 'SIGNATURE_HUB.LIVE.signature');
+        }
+
         $this->components->twoColumnDetail('Brokers', (string) config('kafka.brokers'));
-        $this->components->twoColumnDetail('Topic', $topic);
+        $this->components->twoColumnDetail('Topics', implode(', ', $topics));
         $this->components->twoColumnDetail('Group', $group);
 
-        $builder = Kafka::consumer([$topic], $group)
+        $builder = Kafka::consumer($topics, $group)
             ->withSecurityProtocol((string) config('kafka.securityProtocol', 'PLAINTEXT'))
             ->withAutoCommit()
             ->retryFailedMessages(3, 1000)
             ->stopOnFailure(fn (Throwable $e): bool => ! $e instanceof JsonException)
-            ->withHandler(fn (ConsumerMessage $message) => $this->consume($sessions, $message));
+            ->withHandler(fn (ConsumerMessage $message) => $this->consume($sessions, $signatures, $message));
 
         // The consumer builder doesn't read kafka.sasl on its own.
         if (filled(config('kafka.sasl.username'))) {
@@ -86,12 +101,16 @@ class HubConsumeCommand extends Command
             return self::FAILURE;
         } finally {
             $this->components->info("Ended {$this->ended} session(s) here.");
+
+            if ($this->signatureEvents > 0) {
+                $this->components->info("Handled {$this->signatureEvents} signature event(s).");
+            }
         }
 
         return self::SUCCESS;
     }
 
-    private function consume(HubClientSessions $sessions, ConsumerMessage $message): void
+    private function consume(HubClientSessions $sessions, HubSignatureEvents $signatures, ConsumerMessage $message): void
     {
         $body = $message->getBody();
 
@@ -103,7 +122,20 @@ class HubConsumeCommand extends Command
             return;
         }
 
-        if (is_array($event) && $sessions->handle($event)) {
+        if (! is_array($event)) {
+            return;
+        }
+
+        if (in_array($event['type'] ?? null, HubSignatureEvents::EVENTS, true)) {
+            if ($signatures->handle($event)) {
+                $this->signatureEvents++;
+                $this->line(sprintf('  %s %s', $event['type'], $event['sub'] ?? ''));
+            }
+
+            return;
+        }
+
+        if ($sessions->handle($event)) {
             $this->ended++;
             $this->line(sprintf('  %s %s (%s)', $event['type'] ?? '', $event['sid'] ?? '', $event['reason'] ?? ''));
         }
