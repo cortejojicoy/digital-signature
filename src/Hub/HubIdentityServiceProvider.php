@@ -2,21 +2,40 @@
 
 namespace Kukux\DigitalSignature\Hub;
 
+use Illuminate\Auth\Events\Logout;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
+use Kukux\DigitalSignature\Agent\AgentJobService;
 use Kukux\DigitalSignature\Console\Hub\Identity\HubAdminCommand;
 use Kukux\DigitalSignature\Console\Hub\Identity\PruneProvisionalCommand;
+use Kukux\DigitalSignature\Console\Hub\Sessions\HubRelayCommand;
+use Kukux\DigitalSignature\Contracts\HubEventPublisher;
 use Kukux\DigitalSignature\Contracts\PersonnelDirectory;
 use Kukux\DigitalSignature\Events\AgentJobUpdated;
+use Kukux\DigitalSignature\Events\DeviceRegistered;
+use Kukux\DigitalSignature\Events\DeviceRevoked;
+use Kukux\DigitalSignature\Hub\Events\HubEvents;
+use Kukux\DigitalSignature\Hub\Events\KafkaHubEventPublisher;
+use Kukux\DigitalSignature\Hub\Events\NullHubEventPublisher;
 use Kukux\DigitalSignature\Hub\Identity\EloquentPersonnelDirectory;
 use Kukux\DigitalSignature\Hub\Identity\Http\Responses\HubLoginResponse;
 use Kukux\DigitalSignature\Hub\Identity\IdentityService;
 use Kukux\DigitalSignature\Hub\Identity\Listeners\HandleIdentityAgentJobs;
+use Kukux\DigitalSignature\Hub\Sessions\HubSessions;
+use Kukux\DigitalSignature\Hub\Sessions\Http\Middleware\EnsureHubSessionActive;
+use Kukux\DigitalSignature\Hub\Sessions\Listeners\EndDeviceSessions;
+use Kukux\DigitalSignature\Hub\Sessions\Listeners\EndHubSessionOnLogout;
+use Kukux\DigitalSignature\Hub\Sessions\Listeners\PublishDevicePaired;
+use Kukux\DigitalSignature\Hub\Sessions\WebSessionHandoff;
+use Kukux\DigitalSignature\Models\AgentJob;
+use Kukux\DigitalSignature\Models\SigningDevice;
 
 /**
  * Registered by SignatureServiceProvider only in the matching mode:
- * pair-first onboarding, agent sign-in, identities, transfers and the hub panels (docs/hub/identity.md).
+ * pair-first onboarding, agent sign-in, identities, transfers and the hub panels (docs/hub/identity.md),
+ * and web sessions tied to the paired computer, with their events (docs/hub/sessions.md).
  */
 class HubIdentityServiceProvider extends ServiceProvider
 {
@@ -27,6 +46,13 @@ class HubIdentityServiceProvider extends ServiceProvider
         $this->app->bindIf(PersonnelDirectory::class, EloquentPersonnelDirectory::class);
 
         $this->app->singleton(IdentityService::class);
+        $this->app->singleton(HubEvents::class);
+        $this->app->singleton(HubSessions::class);
+
+        // Where the relay sends events. bindIf: a host may publish elsewhere.
+        $this->app->bindIf(HubEventPublisher::class, fn () => config('signature.hub.events.driver') === 'kafka'
+            ? new KafkaHubEventPublisher
+            : new NullHubEventPublisher);
 
         // Every Filament sign-in lands where HubRedirector says (plan 1.8).
         // Filament 4/5 only: the hub panels need ->topbar(false).
@@ -42,13 +68,35 @@ class HubIdentityServiceProvider extends ServiceProvider
         // Agent answers to `login` and `transfer` jobs (docs/hub/contracts.md §4).
         Event::listen(AgentJobUpdated::class, HandleIdentityAgentJobs::class);
 
-        if ($this->app->runningInConsole()) {
-            $this->commands([PruneProvisionalCommand::class, HubAdminCommand::class]);
+        $this->bootSessions();
 
-            // Abandoned "Pair this computer" accounts (R10).
+        if ($this->app->runningInConsole()) {
+            $this->commands([PruneProvisionalCommand::class, HubAdminCommand::class, HubRelayCommand::class]);
+
             $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
+                // Abandoned "Pair this computer" accounts (R10).
                 $schedule->command('signature:prune-provisional')->hourly()->withoutOverlapping();
+                // Published events past hub.events.keep_days.
+                $schedule->command('signature:hub-relay --prune')->daily()->withoutOverlapping();
             });
         }
+    }
+
+    /** Web sessions tied to the paired computer (docs/hub/sessions.md). */
+    protected function bootSessions(): void
+    {
+        // Every web request outside the panels (OAuth authorize, Livewire,
+        // the landing's scripts); HubPanels adds it to the panels' own stacks.
+        $this->app->make(Router::class)->pushMiddlewareToGroup('web', EnsureHubSessionActive::class);
+
+        Event::listen(Logout::class, EndHubSessionOnLogout::class);
+        Event::listen(DeviceRevoked::class, EndDeviceSessions::class);
+        Event::listen(DeviceRegistered::class, PublishDevicePaired::class);
+
+        // "Open in browser": the completed web_session job carries its link.
+        AgentJobService::onComplete(
+            WebSessionHandoff::PURPOSE,
+            fn (AgentJob $job, SigningDevice $device) => $this->app->make(WebSessionHandoff::class)->issue($job, $device),
+        );
     }
 }

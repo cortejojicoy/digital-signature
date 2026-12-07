@@ -63,6 +63,18 @@ class HubNotifier
     }
 
     /**
+     * A hub session ended (session.ended) or was ended for the person
+     * (session.revoked), for apps without broker access
+     * (docs/hub/sessions.md). The same data as the Kafka event.
+     *
+     * @param  array<string, mixed>  $data  id, occurred_at, sub, sid, device_uuid, reason, …
+     */
+    public function sessionChanged(string $personnelKey, string $event, array $data): void
+    {
+        $this->toHolders($personnelKey, $event, $data);
+    }
+
+    /**
      * Signatures made in a compromise window (R2 runbook, step 5).
      *
      * @param  array<int, string>  $documentHashes
