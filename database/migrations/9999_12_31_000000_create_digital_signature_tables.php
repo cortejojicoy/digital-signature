@@ -551,6 +551,39 @@ return new class extends Migration
             });
         }
 
+        // UPLB ID cards bound to an account (rfid-uplb-binding-plan). Only
+        // HMAC(pepper, card digest) is kept: never the UID, nor the digest
+        // the agent sends. Unique across every row, revoked ones included,
+        // so a card belongs to one account. A user's active card is the row
+        // with no revoked_at; binding the same card again reactivates it.
+        if (! Schema::hasTable('digital_signature_rfid_cards')) {
+            Schema::create('digital_signature_rfid_cards', function (Blueprint $t) {
+                $t->id();
+                $t->foreignId('user_id')->constrained()->cascadeOnDelete();
+                $t->char('digest_hmac', 64)->unique();
+                $t->string('hint', 4);                  // "63F2": first 4 hex of the digest
+                $t->string('card_type', 32)->default('unknown');
+                $t->string('transport', 16);            // pcsc | hid_wedge
+
+                // The paired computer it was tapped on.
+                $t->foreignId('device_id')
+                    ->nullable()
+                    ->constrained('digital_signature_devices')
+                    ->nullOnDelete();
+
+                // self | in_person | registry
+                $t->string('assurance', 16)->default('self');
+                $t->foreignId('verified_by')->nullable()->constrained('users')->nullOnDelete();
+                $t->timestamp('verified_at')->nullable();
+                $t->timestamp('bound_at')->nullable();  // last bound: on insert, and on reactivation
+                $t->timestamp('revoked_at')->nullable();
+                $t->string('revoked_reason', 32)->nullable();   // lost | replaced | admin
+                $t->timestamps();
+
+                $t->index(['user_id', 'revoked_at'], 'dsrc_user_revoked_idx');
+            });
+        }
+
         // Per-user choices that are the user's to make rather than the host
         // app's — today, where their floating launcher sits. One row per user,
         // created the first time they change something; absent means "use
@@ -854,6 +887,84 @@ return new class extends Migration
             });
         }
 
+        // Device-bound sessions (docs/hub/sessions.md). Hub: one row per web
+        // session, tied to the computer that created it.
+        if (! Schema::hasTable('digital_signature_hub_sessions')) {
+            Schema::create('digital_signature_hub_sessions', function (Blueprint $t) {
+                $t->id();
+                $t->string('sid', 40)->unique();           // hs_ + ULID: an identifier, not a secret
+                $t->foreignId('user_id')->constrained()->cascadeOnDelete();
+                $t->string('personnel_key')->nullable();   // the OIDC sub, once identified
+                $t->foreignId('device_id')->nullable()
+                    ->constrained('digital_signature_devices')->nullOnDelete();
+                $t->string('created_via', 20);             // pairing | agent_open | agent_login
+                // The Laravel session id, encrypted: what revoking deletes from
+                // the session store. Kept current by EnsureHubSessionActive.
+                $t->text('session_id')->nullable();
+                $t->string('browser', 120)->nullable();
+                $t->string('ip', 45)->nullable();
+                $t->timestamp('last_seen_at')->nullable();
+                $t->timestamp('expires_at');
+                $t->timestamp('ended_at')->nullable();
+                $t->string('end_reason', 30)->nullable();
+                $t->timestamps();
+
+                $t->index(['device_id', 'ended_at']);
+                $t->index(['user_id', 'ended_at']);
+            });
+        }
+
+        // Hub: "Open in browser" links from the desktop app. Single use,
+        // short-lived, stored only as a hash.
+        if (! Schema::hasTable('digital_signature_hub_handoffs')) {
+            Schema::create('digital_signature_hub_handoffs', function (Blueprint $t) {
+                $t->id();
+                $t->string('code_hash', 64)->unique();
+                $t->foreignId('user_id')->constrained()->cascadeOnDelete();
+                $t->foreignId('device_id')->constrained('digital_signature_devices')->cascadeOnDelete();
+                $t->foreignId('agent_job_id')->nullable()
+                    ->constrained('digital_signature_agent_jobs')->nullOnDelete();
+                $t->string('agent_ip', 45)->nullable();
+                $t->timestamp('expires_at');
+                $t->timestamp('used_at')->nullable();
+                $t->timestamps();
+            });
+        }
+
+        // Hub: events waiting for the relay (signature:hub-relay). Written in
+        // the same transaction as the change, so a crash delays an event but
+        // never loses it.
+        if (! Schema::hasTable('digital_signature_hub_outbox')) {
+            Schema::create('digital_signature_hub_outbox', function (Blueprint $t) {
+                $t->id();
+                $t->string('event_id', 40)->unique();
+                $t->string('topic', 191);
+                $t->string('message_key', 191);
+                $t->string('type', 64);
+                $t->json('payload');
+                $t->unsignedInteger('attempts')->default(0);
+                $t->text('last_error')->nullable();
+                $t->timestamp('published_at')->nullable()->index();
+                $t->timestamps();
+            });
+        }
+
+        // Client: which of this app's sessions came from which hub session,
+        // so a hub sign-out ends exactly those.
+        if (! Schema::hasTable('digital_signature_hub_client_sessions')) {
+            Schema::create('digital_signature_hub_client_sessions', function (Blueprint $t) {
+                $t->id();
+                $t->string('sid', 40)->index();
+                $t->string('sub')->nullable();
+                $t->foreignId('user_id')->constrained()->cascadeOnDelete();
+                $t->string('device_uuid', 64)->nullable();
+                $t->text('session_id')->nullable();        // encrypted, like the hub's
+                $t->timestamp('ended_at')->nullable();
+                $t->string('end_reason', 30)->nullable();
+                $t->timestamps();
+            });
+        }
+
         $this->addColumnsMissingFromEarlierReleases();
 
         // Primary (reusable) signatures — those with no signable_id — were
@@ -876,6 +987,12 @@ return new class extends Migration
             return;
         }
 
+        // Device-bound sessions: they point at devices, users and jobs.
+        Schema::dropIfExists('digital_signature_hub_client_sessions');
+        Schema::dropIfExists('digital_signature_hub_outbox');
+        Schema::dropIfExists('digital_signature_hub_handoffs');
+        Schema::dropIfExists('digital_signature_hub_sessions');
+
         Schema::dropIfExists('digital_signature_hub_document_versions');
         Schema::dropIfExists('digital_signature_hub_documents');
         Schema::dropIfExists('digital_signature_hub_events');
@@ -893,6 +1010,7 @@ return new class extends Migration
         Schema::dropIfExists('digital_signature_identities');
         Schema::dropIfExists('digital_signature_feature_access');
         Schema::dropIfExists('digital_signature_user_preferences');
+        Schema::dropIfExists('digital_signature_rfid_cards');
         Schema::dropIfExists('digital_signature_agent_jobs');
         Schema::dropIfExists('digital_signature_agent_tokens');
         Schema::dropIfExists('digital_signature_agent_pairings');
@@ -927,6 +1045,14 @@ return new class extends Migration
             }
         }
 
+        // The hub session an authorization code was issued from, so the app
+        // learns which hub session (and computer) its sign-in came from.
+        if (! Schema::hasColumn('digital_signature_hub_codes', 'sid')) {
+            Schema::table('digital_signature_hub_codes', function (Blueprint $t) {
+                $t->string('sid', 40)->nullable();
+            });
+        }
+
         // Which app asked (shown by the agent), and what a purpose needs
         // (a login's match code, a transfer's new computer).
         if (! Schema::hasColumn('digital_signature_agent_jobs', 'requesting_app')) {
@@ -938,6 +1064,15 @@ return new class extends Migration
         if (! Schema::hasColumn('digital_signature_agent_jobs', 'meta')) {
             Schema::table('digital_signature_agent_jobs', function (Blueprint $t) {
                 $t->text('meta')->nullable();
+            });
+        }
+
+        // The job needs a tap of a UPLB ID card (bind_card, or signing under
+        // signature.devices.rfid.require_for_signing). A column rather than
+        // meta, so nothing that rewrites meta can drop the requirement.
+        if (! Schema::hasColumn('digital_signature_agent_jobs', 'rfid_required')) {
+            Schema::table('digital_signature_agent_jobs', function (Blueprint $t) {
+                $t->boolean('rfid_required')->default(false);
             });
         }
 
