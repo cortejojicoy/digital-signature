@@ -76,6 +76,7 @@ warning, so the installer and `config:cache` still run.
 | `SIGNATURE_HUB_STALE_AFTER` | Seconds before the viewer re-checks a mirror (default 86400) |
 | `SIGNATURE_HUB_TIMEOUT` | HTTP timeout to the hub, seconds (default 10) |
 | `SIGNATURE_HUB_CREATE_USERS` | Create a local user on first hub sign-in when nobody matches (default true) |
+| `SIGNATURE_HUB_CONSUMER_GROUP_ID` | This app's own Kafka group for hub session events ([sessions.md](sessions.md)) |
 
 Also in `config/signature.php` under `hub`: `breaker.failures` /
 `breaker.cooldown` (circuit breaker), `profile_path` (where "Change it at the
@@ -198,6 +199,7 @@ RustFS disk, in the app's `config/filesystems.php`:
 | `signature:hub-sync --since=2026-10-01` | Only mirrors not checked since then (after a webhook outage) |
 | `signature:hub-sync --dry-run` | Match report; changes nothing |
 | `signature:hub-retry` | Send `unsent` sign requests; refresh pending ones older than `--stale` seconds |
+| `signature:hub-consume` | Sign people out here when their hub session ends (Kafka; long-lived, needs `SIGNATURE_HUB_CONSUMER_GROUP_ID`). See [sessions.md](sessions.md#in-each-app-client-mode) |
 
 ## Rollback
 

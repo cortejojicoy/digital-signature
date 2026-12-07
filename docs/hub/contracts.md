@@ -47,7 +47,7 @@ applies `TestCase` there.
 |---|---|
 | `POST /signature/hub/oauth/token` `grant_type=client_credentials`, `client_id`, `client_secret` | App token. → `{"access_token","token_type":"Bearer","expires_in","scope"}` |
 | `GET /signature/hub/oauth/authorize?response_type=code&client_id&redirect_uri&state&code_challenge&code_challenge_method=S256` | Needs a hub web session (else → landing, intended URL kept) **and** a verified identity (else 403 page). Redirects to `redirect_uri?code=…&state=…`. Records `HubHolder::link(app, personnel_key)` |
-| `POST /signature/hub/oauth/token` `grant_type=authorization_code`, `client_id`, `client_secret`, `code`, `redirect_uri`, `code_verifier` | Person token. → `{"access_token","token_type":"Bearer","expires_in","sub"}` |
+| `POST /signature/hub/oauth/token` `grant_type=authorization_code`, `client_id`, `client_secret`, `code`, `redirect_uri`, `code_verifier` | Person token. → `{"access_token","token_type":"Bearer","expires_in","sub"}`, plus `"sid"` and `"device"` (the computer's uuid) when the hub session is tied to a computer ([sessions.md](sessions.md)) |
 | `GET /signature/hub/userinfo` (person token) | `{"sub","name","email","emp_no","unit","position"}` |
 
 Tokens: opaque, 40+ random chars, stored as SHA-256 in `HubToken`. Scopes on an
@@ -63,7 +63,7 @@ app: `signatures.read`, `sign`. App tokens carry the app's scopes.
 | `POST /signature/hub/api/v1/people/{sub}/link` | Marks the app as a holder (person is a named signatory there). `{"linked":true}` |
 | `GET /signature/hub/api/v1/people/{sub}/signature` | `{"uuid","status":"active","image_sha256","certificate_fingerprint","updated_at"}`, 404 `no_signature` |
 | `GET /signature/hub/api/v1/people/{sub}/signature/image` | PNG. `ETag: "<sha256>"`, `X-Image-Sha256: <sha256>`; `304` on matching `If-None-Match`. Scope `signatures.read`; 403 `not_linked` unless the app is a holder for that person. Audited `hub.image_served` |
-| `POST /signature/hub/api/v1/sign-requests` body `{"sub","document_hash","specimen_hash","title","slot"?,"capacity"?,"idempotency_key"}` | 202 `{"id","status":"pending","approval_link","job_uuid","expires_at"}`. 409 `specimen_changed` + `current_specimen_hash`. 422 `not_verified`, `no_signature`, `certificate_revoked`, `separated`, `unknown_person`. Same `idempotency_key` → same request back (200) |
+| `POST /signature/hub/api/v1/sign-requests` body `{"sub","document_hash","specimen_hash","title","slot"?,"capacity"?,"idempotency_key"}` | 202 `{"id","status":"pending","approval_link","job_uuid","expires_at"}`. 409 `specimen_changed` + `current_specimen_hash`, `card_not_bound`. 422 `not_verified`, `no_signature`, `certificate_revoked`, `separated`, `unknown_person`. Same `idempotency_key` → same request back (200) |
 | `GET /signature/hub/api/v1/sign-requests/{id}` | `{"id","status","refusal_reason"?, "cms"? (base64 DER, when signed), "certificate_fingerprint"?, "signed_at"?}` |
 | `GET /signature/hub/api/v1/certificates/{fingerprint}` | `{"fingerprint","status":"valid"|"revoked"|"unknown","revoked_at"?,"subject"?}` |
 
@@ -103,6 +103,8 @@ Body: `{"id","event","created_at","data":{…}}`. 2xx = delivered.
 | `signature.revoked` | `{"sub","uuid","reason","window"?:{"from","to"}}` |
 | `person.separated` | `{"sub"}` |
 | `signature.flagged` | `{"sub","document_hashes":[],"window":{"from","to"}}` |
+| `session.ended` | `{"id","type","version","occurred_at","sub","sid","device_uuid","reason"}`: the person signed out, or it expired ([sessions.md](sessions.md)) |
+| `session.revoked` | Same: ended for them (`sign_out_everywhere`, `device_unpaired`, `released`, `separated`, `transferred`) |
 
 App side: `POST /signature/hub/webhook` (client mode), tolerance
 `hub.webhook_tolerance`, dedupe on `X-Signature-Hub-Id` via `HubEvent`.
@@ -135,11 +137,27 @@ All additive: a standalone server never sends the new fields.
    `"document": {"title": "Move your signature to a new computer"}`,
    `"transfer": {"name": "Juan Dela Cruz", "device": "MacBook Air"}`.
    Completed/rejected through the existing job endpoints.
-4. **Canonical purposes** gain `login` and `transfer`; shared vectors in
+4. **Canonical purposes** gain `login`, `transfer` and `web_session`; shared vectors in
    `tests/fixtures/agent-canonical-vectors.json` (package) and
    `test/fixtures/canonical-vectors.json` (agent) must stay identical.
 5. **Name refresh.** `GET /signature/agent/status` already returns
    `user.name`; the agent updates its stored `userName` when it differs.
+6. **Web sessions** (hub only; [sessions.md](sessions.md)).
+   `GET /signature/agent/status` adds `"features": {"web_sessions": true}`.
+   - "Open in browser": `POST /signature/agent/web-sessions` → a claimed job,
+     `"purpose": "web_session"`, `"document": {"title": "Open <app name> in your browser"}`.
+     409 `web_session_unavailable`. Completed with the existing
+     `/complete` (`proof` over `canonicalMessage('web_session', nonce, user_id, payload_hash)`);
+     the 200 adds `"handoff_url"` and `"handoff_expires_at"`. The agent opens
+     `handoff_url` only if it is https (http on localhost) on the paired
+     server's origin.
+   - `GET /signature/agent/sessions` → `{"sessions":[{"sid","browser","ip","created_via","created_at","last_seen_at","expires_at"}],"live_updates":{…}|null}`.
+   - `DELETE /signature/agent/sessions` and `DELETE /signature/agent/sessions/{sid}` → `{"ended": n}`.
+   - `POST /signature/agent/broadcasting/auth` `{"socket_id","channel_name"}` →
+     `{"auth": "<key>:<hmac>"}` for `private-signature-agent.<device uuid>` only
+     (403 `forbidden_channel`, 404 `live_updates_off`). Event
+     `hub-sessions.changed`: `{"what":"ended","sids":[…],"reason"}` or
+     `{"what":"started","sids":[…]}`.
 
 Server side, `AgentJobService::complete()` / `reject()` fire
 `Events\AgentJobUpdated`. The identity work listens for `login` / `transfer`;

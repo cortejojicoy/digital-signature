@@ -181,6 +181,7 @@ Refusals (no request is stored; each is audited `hub.sign_refused`):
 | Status | `error` | Meaning |
 |---|---|---|
 | 409 | `specimen_changed` | The image you stamped isn't the current one. Body has `current_specimen_hash`: re-pull, re-stamp, resubmit |
+| 409 | `card_not_bound` | The hub requires a UPLB ID tap to sign (`SIGNATURE_AGENT_RFID_REQUIRE_FOR_SIGNING`) and this person hasn't bound one |
 | 422 | `unknown_person` | Not in the directory |
 | 422 | `separated` | Left the university |
 | 422 | `not_verified` | No verified hub account |
