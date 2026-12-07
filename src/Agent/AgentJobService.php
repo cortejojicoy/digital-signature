@@ -2,10 +2,13 @@
 
 namespace Kukux\DigitalSignature\Agent;
 
+use Closure;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Kukux\DigitalSignature\Contracts\Signable;
 use Kukux\DigitalSignature\Events\AgentJobUpdated;
+use Kukux\DigitalSignature\Exceptions\CardNotBoundException;
+use Kukux\DigitalSignature\Exceptions\RfidMisconfiguredException;
 use Kukux\DigitalSignature\Models\AgentJob;
 use Kukux\DigitalSignature\Models\Signature;
 use Kukux\DigitalSignature\Models\SignatureAudit;
@@ -18,7 +21,9 @@ use Kukux\DigitalSignature\Security\DeviceProofVerifier;
  *   createForDocument()  web     — when a signer with a paired computer signs
  *   claim()              agent   — consumes the one-time link token
  *   complete()           agent   — identity-key receipt over the document hash; a
- *                                  certificate device's certificate is rechecked first
+ *                                  certificate device's certificate is rechecked first.
+ *                                  A job with `rfid` also needs the tap of a card,
+ *                                  folded into the signed hash (AgentCardService)
  *   reject()             agent   — the user declined, or the OS prompt was cancelled
  *   approvalFor()        server  — the completed job a signature may spend
  *   consume()            server  — spent on that signature
@@ -27,7 +32,29 @@ use Kukux\DigitalSignature\Security\DeviceProofVerifier;
  */
 class AgentJobService
 {
-    public const REJECT_REASONS = ['declined', 'os_prompt_cancelled', 'invalid_job'];
+    /**
+     * card_timeout: no card was tapped in time. card_unsupported: an agent
+     * build without card support got a job with `rfid`. device_unpaired: the
+     * computer was unpaired while the job waited (Listeners\CloseDeviceWork).
+     */
+    public const REJECT_REASONS = ['declined', 'os_prompt_cancelled', 'invalid_job', 'card_timeout', 'card_unsupported', 'device_unpaired'];
+
+    /**
+     * What a completed job of a purpose adds to the agent's response, say
+     * the hub's "Open in browser" link for `web_session`
+     * (Hub\Sessions\WebSessionHandoff). Registered by the mode's provider.
+     *
+     * @var array<string, Closure(AgentJob, SigningDevice): array<string, mixed>>
+     */
+    private static array $completions = [];
+
+    /**
+     * @param  Closure(AgentJob, SigningDevice): array<string, mixed>  $extra
+     */
+    public static function onComplete(string $purpose, Closure $extra): void
+    {
+        self::$completions[$purpose] = $extra;
+    }
 
     /**
      * @return array{0: AgentJob, 1: string}  The job and its kukuxsign:// link.
@@ -45,16 +72,30 @@ class AgentJobService
      *   sign_receipt  a document hash (above, and hub sign requests)
      *   login         hub sign-in (Hub\HubLoginService)
      *   transfer      moving a signature to a new computer (Hub\IdentityTransfer)
+     *   bind_card     tapping a UPLB ID card to bind it (AgentCardService)
+     *   web_session   "Open in browser" from the agent (Hub\Sessions\WebSessionHandoff)
+     *
+     * A bind_card job, and a sign_receipt job under
+     * signature.devices.rfid.require_for_signing, needs a tap of a card.
      *
      * @param  array{signable?: ?Signable, requesting_app?: ?string, meta?: array<string, mixed>, ttl?: int}  $options
      * @return array{0: AgentJob, 1: string}  The job and its kukuxsign:// link.
+     *
+     * @throws CardNotBoundException  signing needs a card, and the user has none bound.
+     * @throws RfidMisconfiguredException
      */
     public function create(int $userId, string $purpose, string $title, string $payloadHash, array $options = []): array
     {
         $token = AgentServer::token();
         $signable = $options['signable'] ?? null;
+        $cards = app(AgentCardService::class);
+        $rfid = $cards->requiresCard($purpose);
 
-        $job = AgentJob::create([
+        if ($rfid) {
+            $cards->assertCanRequire($userId, $purpose);
+        }
+
+        $attributes = [
             'uuid'            => (string) Str::uuid(),
             'user_id'         => $userId,
             'purpose'         => $purpose,
@@ -68,7 +109,14 @@ class AgentJobService
             'requesting_app'  => $options['requesting_app'] ?? null,
             'meta'            => $options['meta'] ?? null,
             'expires_at'      => now()->addSeconds((int) ($options['ttl'] ?? config('signature.devices.agent.job_ttl', 300))),
-        ]);
+        ];
+
+        // Written only when set, so a server without cards never touches the column.
+        if ($rfid) {
+            $attributes['rfid_required'] = true;
+        }
+
+        $job = AgentJob::create($attributes);
 
         return [$job, $this->link($job, $token)];
     }
@@ -112,9 +160,9 @@ class AgentJobService
     }
 
     /**
-     * What the agent receives for a claimed job. `requesting_app` and the
-     * purpose's extra block (login, transfer) appear only when set, so a
-     * standalone server's payload is exactly what it always was.
+     * What the agent receives for a claimed job. `requesting_app`, the
+     * purpose's extra block (login, transfer) and `rfid` appear only when
+     * set, so a standalone server's payload is exactly what it always was.
      *
      * @return array<string, mixed>
      */
@@ -148,13 +196,20 @@ class AgentJobService
             $payload['transfer'] = $meta['transfer'];
         }
 
+        if ($job->rfid_required) {
+            $payload['rfid'] = app(AgentCardService::class)->jobBlock($job);
+        }
+
         return $payload;
     }
 
     /**
+     * @param  array{digest: string, transport: string, card_type: string}|null  $card  The tap, for a job with `rfid`;
+     *                                                                                 ignored for any other job.
+     *
      * @throws AgentApiException
      */
-    public function complete(SigningDevice $device, string $uuid, string $proof): array
+    public function complete(SigningDevice $device, string $uuid, string $proof, ?array $card = null): array
     {
         $job = AgentJob::query()->where('uuid', $uuid)->first();
 
@@ -166,8 +221,18 @@ class AgentJobService
             throw new AgentApiException(409, 'job_unavailable', 'This signing request has expired.');
         }
 
+        // A card is checked before the proof (it is part of what was
+        // signed), and bound only after it.
+        $payloadHash = $job->payload_hash;
+        $tap = null;
+
+        if ($job->rfid_required) {
+            $tap = $this->attempt($job, fn () => app(AgentCardService::class)->checkTap($job, $card));
+            $payloadHash = AgentCardService::boundPayloadHash($job->payload_hash, $tap['digest']);
+        }
+
         $signature = base64_decode($proof, true);
-        $message = DeviceProofVerifier::message($job->purpose, $job->nonce, $job->user_id, $job->payload_hash);
+        $message = DeviceProofVerifier::message($job->purpose, $job->nonce, $job->user_id, $payloadHash);
 
         if ($signature === false || ! DeviceProofVerifier::verify($device->public_key, $device->algorithm, $message, $signature, 'der')) {
             throw new AgentApiException(422, 'invalid_proof', 'The signing proof did not verify.');
@@ -184,6 +249,16 @@ class AgentJobService
             throw $e;
         }
 
+        $evidence = null;
+
+        if ($tap !== null) {
+            $cards = app(AgentCardService::class);
+            $bound = $job->purpose === AgentCardService::PURPOSE
+                ? $this->attempt($job, fn () => $cards->bind($job, $device, $tap))
+                : $tap['card'];
+            $evidence = $cards->evidence($tap, $bound);
+        }
+
         $job->update(array_filter([
             'status'       => 'completed',
             'completed_at' => now(),
@@ -195,6 +270,11 @@ class AgentJobService
             ]] : null,
         ]));
 
+        // And which card was tapped: "Signed with UPLB ID card 63F2".
+        if ($evidence !== null) {
+            $job->update(['meta' => [...(array) ($job->meta ?? []), 'card' => $evidence]]);
+        }
+
         $device->forceFill(['last_used_at' => now(), 'last_used_ip' => request()->ip()])->save();
 
         SignatureAudit::record(SignatureAudit::AGENT_APPROVED, [
@@ -202,18 +282,23 @@ class AgentJobService
             'actor_user_id'   => $job->user_id,
             'device_id'       => $device->id,
             'context'         => array_filter([
-                'job'          => $job->uuid,
-                'payload_hash' => $job->payload_hash,
-                'certificate'  => $device->usesCertificate() ? $device->certificate_fingerprint : null,
+                'job'            => $job->uuid,
+                'payload_hash'   => $job->payload_hash,
+                'certificate'    => $device->usesCertificate() ? $device->certificate_fingerprint : null,
+                'card_hint'      => $evidence['hint'] ?? null,
+                'card_transport' => $evidence['transport'] ?? null,
+                'card_assurance' => $evidence['assurance'] ?? null,
             ]),
         ]);
 
         event(new AgentJobUpdated($job));
 
-        // The agent ignores it for now (pkcs12-key-storage-plan.md §8).
-        return $device->usesCertificate()
+        $extra = isset(self::$completions[$job->purpose]) ? (self::$completions[$job->purpose])($job, $device) : [];
+
+        // The agent ignores certificate_status for now (pkcs12-key-storage-plan.md §8).
+        return ($device->usesCertificate()
             ? ['status' => 'completed', 'certificate_status' => $device->certificate_status ?? 'unknown']
-            : ['status' => 'completed'];
+            : ['status' => 'completed']) + $extra;
     }
 
     /**
@@ -288,6 +373,31 @@ class AgentJobService
     public function consume(AgentJob $job, Signature $signature): void
     {
         $job->update(['consumed_at' => now(), 'signature_id' => $signature->id]);
+    }
+
+    /**
+     * Run a card check. One no second tap can fix ends the job, so the
+     * waiting page stops waiting; the others leave it claimed for a retry.
+     *
+     * @template T
+     *
+     * @param  callable(): T  $check
+     * @return T
+     *
+     * @throws AgentApiException
+     */
+    private function attempt(AgentJob $job, callable $check): mixed
+    {
+        try {
+            return $check();
+        } catch (AgentApiException $e) {
+            if (in_array($e->errorCode, AgentCardService::TERMINAL_ERRORS, true)) {
+                $job->update(['status' => 'rejected', 'reason' => $e->errorCode]);
+                event(new AgentJobUpdated($job));
+            }
+
+            throw $e;
+        }
     }
 
     /**
