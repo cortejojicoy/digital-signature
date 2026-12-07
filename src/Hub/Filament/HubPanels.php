@@ -6,6 +6,7 @@ use Filament\Actions\Action;
 use Filament\Panel;
 use Filament\Support\Assets\Js;
 use Filament\Support\Facades\FilamentAsset;
+use Filament\View\PanelsRenderHook;
 use Kukux\DigitalSignature\Filament\Resources\SignatureResource;
 use Kukux\DigitalSignature\Hub\Filament\Pages\Apps;
 use Kukux\DigitalSignature\Hub\Filament\Pages\AuditLog;
@@ -19,6 +20,7 @@ use Kukux\DigitalSignature\Hub\Filament\Pages\Profile;
 use Kukux\DigitalSignature\Hub\Identity\Http\Controllers\LandingRedirectController;
 use Kukux\DigitalSignature\Hub\Identity\Http\Middleware\EnsureIdentified;
 use Kukux\DigitalSignature\Hub\Identity\HubRedirector;
+use Kukux\DigitalSignature\Hub\Sessions\Http\Middleware\EnsureHubSessionActive;
 use Kukux\DigitalSignature\SignaturePlugin;
 use Kukux\DigitalSignature\Support\FilamentVersion;
 use LogicException;
@@ -81,9 +83,12 @@ final class HubPanels
             ->topbar(false)
             ->navigation(false)
             ->pages([Profile::class, Identify::class])
-            ->authMiddleware([EnsureIdentified::class]);
+            ->authMiddleware([EnsureIdentified::class])
+            // Persistent, so Livewire requests from these pages check too.
+            ->authMiddleware([EnsureHubSessionActive::class], isPersistent: true);
 
         self::registerAssets();
+        self::watchSession($panel);
     }
 
     private static function admin(Panel $panel, SignaturePlugin $plugin): void
@@ -110,11 +115,20 @@ final class HubPanels
                     ->url(fn (): string => app(HubRedirector::class)->profileUrl()),
             ]);
 
+        $panel->authMiddleware([EnsureHubSessionActive::class], isPersistent: true);
+
         if (config('signature.resource.enabled', true)) {
             $panel->resources([SignatureResource::class]);
         }
 
         self::registerAssets();
+        self::watchSession($panel);
+    }
+
+    /** An open tab whose hub session ended elsewhere reloads (docs/hub/sessions.md). */
+    private static function watchSession(Panel $panel): void
+    {
+        $panel->renderHook(PanelsRenderHook::BODY_END, fn (): string => view('signature::hub.partials.session-watch')->render());
     }
 
     /** The signature pad (and the Signatures resource) are React islands in the plugin bundle. */
