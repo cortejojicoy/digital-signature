@@ -23,7 +23,8 @@ class HubAppCommand extends Command
         {name : What people see, e.g. "UPLB Performance"}
         {--redirect=* : An exact OAuth redirect URI (repeatable)}
         {--webhook= : Where the hub POSTs webhooks}
-        {--scopes=* : signatures.read and/or sign (default: both)}';
+        {--scopes=* : signatures.read and/or sign (default: both)}
+        {--kafka : The app reads the hub events from Kafka instead of webhooks (see signature:hub-app-delivery)}';
 
     protected $description = 'Register an app with the signature hub and print its client and webhook secrets';
 
@@ -47,6 +48,10 @@ class HubAppCommand extends Command
 
         $app = $result['app'];
 
+        if ($this->option('kafka')) {
+            $app->update(['reads_kafka' => true]);
+        }
+
         $this->info("Registered {$app->name} ({$app->client_id}).");
         $this->newLine();
         $this->line('Put these in the app\'s .env. They are shown only once.');
@@ -60,6 +65,7 @@ class HubAppCommand extends Command
         $this->line('Scopes: '.implode(', ', (array) $app->scopes));
         $this->line('Redirect URIs: '.(implode(', ', (array) $app->redirect_uris) ?: 'none (the app can\'t sign people in until one is added)'));
         $this->line('Webhook: '.($app->webhook_url ?: 'none'));
+        $this->line('Events: '.($app->reads_kafka ? 'from Kafka (run signature:hub-consume with SIGNATURE_HUB_CONSUME_SIGNATURES=true)' : 'as webhooks'));
 
         return self::SUCCESS;
     }
