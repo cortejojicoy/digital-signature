@@ -12,7 +12,7 @@ class HubApp extends Model
 
     protected $fillable = [
         'client_id', 'name', 'secret_hash', 'webhook_url', 'webhook_secret',
-        'redirect_uris', 'scopes', 'mirror_prefix', 'active',
+        'redirect_uris', 'scopes', 'mirror_prefix', 'active', 'reads_kafka',
     ];
 
     protected $casts = [
@@ -20,6 +20,7 @@ class HubApp extends Model
         'redirect_uris'  => 'array',
         'scopes'         => 'array',
         'active'         => 'boolean',
+        'reads_kafka'    => 'boolean',
     ];
 
     protected $hidden = ['secret_hash', 'webhook_secret'];
