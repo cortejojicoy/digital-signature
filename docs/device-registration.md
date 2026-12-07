@@ -169,7 +169,7 @@ Useful model helpers: `SigningDevice::displayName()`, `describe()`, `shortFinger
 | Class | When |
 |---|---|
 | `Events\DeviceRegistered` | A key registers as a device |
-| `Events\DeviceRevoked` | A device is revoked |
+| `Events\DeviceRevoked` | A device is revoked. For a desktop agent, the package's `Listeners\CloseDeviceWork` rejects its open jobs and re-pairings |
 | `Notifications\NewSigningDeviceNotification` | A second or later device registers (not the first) |
 | `Exceptions\UnregisteredDeviceException` | `require = enforce` with no verified device, a revoked device, or `max_per_user` reached |
 | `Exceptions\MachineBindingException` | `usage_policy = creation_device_only` and this isn't the creation device |

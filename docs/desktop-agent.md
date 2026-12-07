@@ -184,6 +184,16 @@ php artisan signature:agent-release <uuid>       # release one (asks first; --fo
 
 Releasing revokes the device and records an `agent.released` audit row.
 
+#### What an unpair does
+
+However a computer stops being paired (**Unpair** in the agent, which calls `DELETE /agent/device`; **Revoke** in **My signing devices**; an admin release; a transfer), `DeviceRegistry::revoke()` fires `Events\DeviceRevoked`, and the package's `Listeners\CloseDeviceWork` closes the work still waiting on it:
+
+- Jobs this computer claimed, and the owner's pending jobs (when no other computer of theirs is active), end `rejected` with reason `device_unpaired`. `AgentJobUpdated` fires for each, and the approval overlay closes with *"Your computer was unpaired. Pair it again to sign."* A hub `transfer` job is left to expire instead, so an admin can still approve the transfer.
+- An open pairing that would re-pair this computer (`replaces_device_id`) is rejected.
+- The bound UPLB ID card stays bound: it identifies the person, not the computer, so it still works after pairing again.
+
+An unpair by the owner records one `agent.unpaired` audit row (`AgentPairingService::unpairFromAgent()` / `unpairFromWeb()`), with `context.source` `agent` or `web`; the hub's history shows it as *Computer unpaired · from the computer*. An admin release records `agent.released` instead. An open **My signing devices** polls every 15 seconds while the account has an active computer, and says *"MacBook Pro was unpaired."* when one disappears. A host that broadcasts can refresh it at once with `Livewire.dispatch('signature-devices-changed')`.
+
 ### Device types
 
 The agent reports what the computer is, from a fixed catalogue (`Kukux\DigitalSignature\Enums\DeviceType`): `macbook`, `macbook_air`, `macbook_pro`, `imac`, `mac_mini`, `mac_studio`, `mac_pro`, `laptop`, `convertible`, `desktop`, `all_in_one`, `mini_pc`, `server`, `chromebook`, `tablet`, `ipad`, `android_tablet`, `iphone`, `android`, `phone`, `virtual_machine` and `other`. Phones, tablets and Chromebooks are reserved for a future mobile app.
@@ -231,6 +241,7 @@ Things to know:
 - **One approval covers one request.** Signing several slots of one document changes the hash each time, so the approved device stays in effect for the rest of that HTTP request.
 - **Only document signing asks.** Creating a signature and delegated signing (`storeDelegated()`) never create a job.
 - **Declines and cancels.** `POST /jobs/{uuid}/reject` with `reason` of `declined`, `os_prompt_cancelled` or `invalid_job` (anything else becomes `declined`). The overlay tells the user nothing was signed.
+- **Unpaired computers.** When the computer is unpaired while a job waits, the server rejects the job itself with `device_unpaired` (see [What an unpair does](#what-an-unpair-does)), and the overlay says *"Your computer was unpaired. Pair it again to sign."*
 - **Events.** `AgentJobUpdated` fires on claim, complete, reject and expire. It isn't a broadcast event; the package's overlay polls. Listen to it if you want to broadcast it yourself.
 
 ### The approval payload
@@ -251,6 +262,49 @@ Both the 428 body and the Livewire event carry this:
 ```
 
 `skip_url` is `null` under `enforce`. The 428 body also has an `error` string. The Livewire event adds a `retry` object (`component`, `method`, `params`).
+
+---
+
+## UPLB ID cards (RFID)
+
+A user can bind their university ID card to their signature by tapping it on a USB card reader at their paired computer, and signing can then require a tap of that card as well as Touch ID / Windows Hello. Design: `digital-signature-agent/rfid-uplb-binding-plan.html`. Off by default.
+
+```dotenv
+SIGNATURE_AGENT_RFID=true
+SIGNATURE_AGENT_RFID_SALT=…     # 32 random bytes, base64url; sent to agents; never change it
+SIGNATURE_AGENT_RFID_PEPPER=…   # never sent, never in the database; treat it like APP_KEY
+SIGNATURE_AGENT_RFID_REQUIRE_FOR_SIGNING=false
+SIGNATURE_AGENT_RFID_ALLOW_HID_WEDGE=false
+SIGNATURE_AGENT_RFID_CARD_LABEL="UPLB ID"
+```
+
+Generate the salt and pepper with:
+
+```bash
+php -r 'foreach (["SALT", "PEPPER"] as $k) echo "SIGNATURE_AGENT_RFID_$k=", rtrim(strtr(base64_encode(random_bytes(32)), "+/", "-_"), "="), PHP_EOL;'
+```
+
+With cards on and either value missing, or a salt under 16 bytes, creating a job that needs a card throws `RfidMisconfiguredException`. Changing the salt changes every card's digest, so every card has to be bound again; losing the pepper does the same.
+
+**Binding.** *Signing devices* gets a *UPLB ID card* section (Bind, Replace, Revoke). Bind creates a `bind_card` job (`AgentCardService::createBindJob()`) and opens it with the same overlay as a signing approval. The agent sends the card digest with its proof; the server verifies the proof, then refuses a card that was ever bound to another account (`409 card_bound_elsewhere`), revokes the user's previous card as `replaced`, and stores the card with assurance `self`. Binding a card the user had before reactivates its row. In hub mode, the admin's per-person page lists the cards with **Verify in person** (assurance `in_person`, the officer recorded) and **Revoke**.
+
+**Signing.** With `require_for_signing`, every `sign_receipt` job needs a tap of the signer's active card. A signer with none gets `CardNotBoundException` (an `UnregisteredDeviceException`, so signing surfaces show it as they show other device refusals) and no job is created; the hub refuses its sign requests with `409 card_not_bound`.
+
+**On the wire.** A job that needs a card carries
+
+```json
+"rfid": { "required": true, "salt": "<base64url>", "hint": "63F2", "transports": ["pcsc"], "label": "UPLB ID" }
+```
+
+`hint` (the bound card's, uppercase first 4 hex of its digest) is left out of `bind_card` jobs; `transports` adds `hid_wedge` when `allow_hid_wedge` is on. Completing it needs `card`:
+
+```json
+{ "proof": "<base64>", "card": { "digest": "<64 lowercase hex>", "transport": "pcsc", "card_type": "mifare_classic_1k" } }
+```
+
+where `digest = HMAC-SHA256(salt bytes, "kukux-rfid-v1|" || uid)` and the identity key signs `v1|purpose|nonce|user_id|sha256_hex("rfid-v1|" + payload_hash + "|" + digest)`. A `card_type` the server doesn't know is kept as `unknown`. Jobs without `rfid` are verified exactly as before, and a `card` sent with one is ignored. The agent may reject a job with `card_timeout` or `card_unsupported`.
+
+The server keeps only `HMAC-SHA256(pepper, digest)` (`digital_signature_rfid_cards.digest_hmac`, unique), and the completed job and its `agent.approved` audit row record the card's hint, transport and assurance: the signature's *Used on* line and the QR verification page show "UPLB ID card 63F2 (self-enrolled)".
 
 ---
 
@@ -309,7 +363,7 @@ These are **not** in the `web` group (the agent has no cookies, so CSRF would re
 | POST | `pairings/{uuid}/claim` | code + proof | 20/min | `user_code`, `identity_public_key`, `session_public_key` (base64 SPKI), `algorithm`, `protection`, `user_presence`, `presence_method?` (`os` \| `certificate_password`), `agent_version`, `device{…}`, `attestation?`, `proof` | `status: awaiting_confirmation`, `poll_secret`, `existing_device{uuid,label,device_type}` or null |
 | POST | `pairings/{uuid}/poll` | poll secret | 120/min | `poll_secret` | `status`; when confirmed, also `device{uuid,label,device_type}`, `token` (once) and `rebound` |
 | GET | `status` | agent | 120/min | none | `device{uuid,label,status}`, `user{id,name}`, `other_devices[{uuid,label,device_type,last_used_at}]` |
-| DELETE | `device` | agent | 120/min | none | 204, device and tokens revoked |
+| DELETE | `device` | agent | 120/min | none | 204, device and tokens revoked, its open jobs rejected (`device_unpaired`), `agent.unpaired` recorded |
 | POST | `jobs/{uuid}/claim` | agent | 120/min | `link_token` | `uuid`, `purpose`, `status`, `nonce`, `user_id`, `payload_hash`, `document{title}`, `signer{name}`, `expires_at` |
 | POST | `jobs/{uuid}/complete` | agent | 120/min | `proof` | `status: completed` |
 | POST | `jobs/{uuid}/reject` | agent | 120/min | `reason` | current `status` |
@@ -338,7 +392,8 @@ All three come from the package migration, and the agent columns already exist o
 |---|---|---|
 | `digital_signature_agent_pairings` | `AgentPairing` | One pairing attempt: `user_code_hash`, `nonce`, `poll_secret_hash`, `status` (`pending`, `awaiting_confirmation`, `confirmed`, `rejected`, `expired`), `claim` (json), `device_id`, `replaces_device_id` (the device a rebind updates), `token_issued_at`, `expires_at` |
 | `digital_signature_agent_tokens` | `AgentToken` | Bearer tokens: `device_id`, `token_hash` (unique), `last_used_at`, `revoked_at` |
-| `digital_signature_agent_jobs` | `AgentJob` | Signing jobs: `user_id`, `device_id`, `signature_id`, `purpose`, `title`, `signable` morph, `payload_hash`, `nonce`, `link_token_hash`, `status` (`pending`, `claimed`, `completed`, `rejected`, `expired`), `reason`, `claimed_at`, `completed_at`, `consumed_at`, `expires_at` |
+| `digital_signature_agent_jobs` | `AgentJob` | Signing jobs: `user_id`, `device_id`, `signature_id`, `purpose`, `title`, `signable` morph, `payload_hash`, `nonce`, `link_token_hash`, `status` (`pending`, `claimed`, `completed`, `rejected`, `expired`), `reason`, `rfid_required`, `claimed_at`, `completed_at`, `consumed_at`, `expires_at` |
+| `digital_signature_rfid_cards` | `RfidCard` | Bound UPLB ID cards: `user_id`, `digest_hmac` (unique), `hint`, `card_type`, `transport`, `device_id`, `assurance` (`self`, `in_person`, `registry`), `verified_by`, `verified_at`, `bound_at`, `revoked_at`, `revoked_reason` (`lost`, `replaced`, `admin`) |
 | `digital_signature_devices` | `SigningDevice` | Agent rows have `kind = agent`, `protection`, `user_presence`, `attested`, `device_type`, `detected_device_type`, `chassis_type`, `virtual`, `form_factor`, `model`, `hardware_id_hash`, `active_hardware_key` (unique), `agent_version`, `session_public_key`, `rebound_at`, `key_source` (`platform` or `pkcs12`), `presence_method` (`os` or `certificate_password`) and, for certificate keys, `certificate_fingerprint` (indexed), `certificate_serial`, `certificate_issuer`, `certificate_subject`, `certificate_not_after`, `certificate_chain`, `certificate_checked_at`, `certificate_status` |
 
 Secrets (codes, poll secrets, tokens, link tokens) are only ever stored as SHA-256.
@@ -374,6 +429,11 @@ The agent shows `message` to the user. `AgentApiException::render()` produces it
 | 409 | `certificate_in_use` | Another active computer holds this certificate. `device.label` names it. |
 | 409 | `token_already_issued` | Poll after the token was handed out |
 | 409 | `job_unavailable` | Job not pending (claim), or not claimed by this device / expired (complete) |
+| 409 | `card_not_bound` | The job needs the user's card and they have none bound (revoked since the job was made). Ends the job |
+| 409 | `card_bound_elsewhere` | `bind_card`: the card was bound to another account, even if revoked since. Ends the job |
+| 422 | `card_required` | The job has `rfid` and the completion has no `card` |
+| 422 | `card_transport_refused` | `hid_wedge` while `allow_hid_wedge` is off |
+| 422 | `card_mismatch` | Not the user's bound card. The job stays claimed for another tap |
 | 422 | `invalid_request` | A required string field is missing or too long |
 | 422 | `invalid_algorithm`, `invalid_key` | Bad algorithm, or keys don't match it |
 | 422 | `invalid_proof` | Registration or receipt proof didn't verify |
@@ -392,6 +452,8 @@ On the PHP side you'll see:
 
 - `AgentApprovalRequiredException`: signing is waiting on the user's computer. Catch it in custom signing surfaces and return `toJsonResponse()` (428) or dispatch `livewireEvent()`.
 - `UnregisteredDeviceException`: `enforce` with no paired computer, or `max_per_user` reached on confirm.
+- `CardNotBoundException` (an `UnregisteredDeviceException`): signing needs a UPLB ID card and the signer has none bound.
+- `RfidMisconfiguredException`: cards are on without a usable salt or pepper.
 
 ---
 
