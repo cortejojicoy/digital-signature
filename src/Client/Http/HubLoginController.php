@@ -17,6 +17,7 @@ use Kukux\DigitalSignature\Client\Exceptions\HubException;
 use Kukux\DigitalSignature\Client\Exceptions\HubUnavailableException;
 use Kukux\DigitalSignature\Client\Exceptions\MirrorIntegrityException;
 use Kukux\DigitalSignature\Client\HubClient;
+use Kukux\DigitalSignature\Client\HubClientSessions;
 use Kukux\DigitalSignature\Client\HubSignatureSync;
 use Kukux\DigitalSignature\Models\HubAccount;
 use Throwable;
@@ -98,6 +99,19 @@ class HubLoginController extends Controller
         }
 
         $request->session()->regenerate();
+
+        // The hub session this sign-in came from: when it ends at the hub
+        // (signed out, computer unpaired), this one ends too (docs/hub/sessions.md).
+        // An older hub sends no sid; the session then lives as before.
+        if (is_string($token['sid'] ?? null) && $token['sid'] !== '') {
+            app(HubClientSessions::class)->remember(
+                $request->session(),
+                $token['sid'],
+                $sub,
+                (int) $user->getAuthIdentifier(),
+                is_string($token['device'] ?? null) ? $token['device'] : null,
+            );
+        }
 
         // First visit: fetch the signature image now, so the tray isn't
         // empty the first time a document is opened.

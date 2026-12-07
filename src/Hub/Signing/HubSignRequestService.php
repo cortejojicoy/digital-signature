@@ -6,6 +6,7 @@ use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Kukux\DigitalSignature\Agent\AgentCardService;
 use Kukux\DigitalSignature\Agent\AgentJobService;
 use Kukux\DigitalSignature\Contracts\DigestSigner;
 use Kukux\DigitalSignature\Events\AgentJobUpdated;
@@ -241,6 +242,14 @@ class HubSignRequestService
 
         if ($this->certificates->isRevoked($userId)) {
             $this->refuse($app, $input, $userId, 'certificate_revoked', 'This person\'s signing certificate is revoked.');
+        }
+
+        // signature.devices.rfid.require_for_signing: the approval needs a tap
+        // of a bound UPLB ID, so refuse now rather than send a job no one can approve.
+        $cards = app(AgentCardService::class);
+
+        if ($cards->requiresCard('sign_receipt') && $cards->activeCard($userId) === null) {
+            $this->refuse($app, $input, $userId, 'card_not_bound', 'This person has not bound their UPLB ID card at the hub yet.', 409);
         }
 
         return [$userId, $signature];

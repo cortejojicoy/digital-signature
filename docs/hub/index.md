@@ -20,6 +20,9 @@ The design and its reasoning: [plans/signature-hub.md](../../plans/signature-hub
   requests, webhooks, commands.
 - [Identity and sign-in](identity.md): "Pair this computer", "Who are you?",
   verification, agent sign-in, moving to a new computer.
+- [Device-bound sessions](sessions.md): hub sessions tied to the computer,
+  "Open in browser" and "Sign out everywhere" in the agent, Kafka session
+  events for the apps.
 - [Panels](panels.md): the person panel (no topbar) and the admin panel, and
   how to set them up in the hub app.
 - [Client mode](client.md): moving an app onto the hub, rollback, commands.

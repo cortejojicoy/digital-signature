@@ -85,7 +85,7 @@ function openAgent(link) {
 /**
  * Run one approval.
  *
- * @returns {Promise<'approved'|'skipped'|'rejected'|'expired'|'cancelled'>}
+ * @returns {Promise<'approved'|'skipped'|'rejected'|'unpaired'|'expired'|'cancelled'>}
  */
 export function runAgentApproval(approval) {
     if (active) return active;
@@ -105,10 +105,10 @@ export function runAgentApproval(approval) {
             resolve(outcome);
         };
 
-        // Rejected / expired: say so, and let the user close it.
+        // Rejected / unpaired / expired: say so, and let the user close it.
         const endWith = (outcome, message) => {
             clearTimeout(timer);
-            ui.title.textContent = outcome === 'rejected' ? 'Declined on your computer' : 'Approval expired';
+            ui.title.textContent = ENDED_TITLES[outcome];
             ui.status.textContent = message;
             ui.hint.style.display = 'none';
             ui.actions.replaceChildren();
@@ -127,6 +127,11 @@ export function runAgentApproval(approval) {
                 const body = res.ok ? await res.json() : null;
 
                 if (body?.status === 'completed') return finish('approved');
+                // The computer was unpaired (from the agent, the web, or by an
+                // admin) while this waited: nothing is left to approve it.
+                if (body?.status === 'rejected' && body.reason === 'device_unpaired') {
+                    return endWith('unpaired', OUTCOME_ERRORS.unpaired);
+                }
                 if (body?.status === 'rejected') {
                     return endWith('rejected', body.reason === 'os_prompt_cancelled'
                         ? 'The Touch ID / Windows Hello prompt was cancelled. Nothing was signed.'
@@ -181,9 +186,16 @@ export function runAgentApproval(approval) {
     return active;
 }
 
+const ENDED_TITLES = {
+    rejected: 'Declined on your computer',
+    unpaired: 'Computer unpaired',
+    expired: 'Approval expired',
+};
+
 const OUTCOME_ERRORS = {
     cancelled: 'Signing was cancelled.',
     rejected: 'Declined on your computer. Nothing was signed.',
+    unpaired: 'Your computer was unpaired. Pair it again to sign.',
     expired: 'The approval request expired. Try signing again.',
 };
 

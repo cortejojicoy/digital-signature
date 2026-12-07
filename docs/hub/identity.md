@@ -174,6 +174,11 @@ Usernameless agent sign-in (plan 1.5, R3, contracts §4.2):
 `login.approved` / `login.rejected` are audited with the browser, both IPs
 and the device; `network_differs` flags an approval from another network.
 
+The session this starts is tied to the computer that approved it, as are
+those from "Pair this computer" and the agent's **Open** button: unpairing
+it, or **Sign out everywhere** in the agent, signs those browsers out. See
+[sessions.md](sessions.md).
+
 ---
 
 ## New computer, lost computer (transfers)
@@ -252,6 +257,7 @@ for at most two people:
 | Command | |
 |---|---|
 | `signature:prune-provisional [--dry-run]` | deletes provisional accounts older than the pairing TTL with no device and no transfer (R10). Scheduled **hourly** by the package. |
+| `signature:hub-relay [--once] [--prune]` | publishes session and device events from the outbox to Kafka, in order (`SIGNATURE_HUB_EVENTS_DRIVER=kafka`); long-lived. `--prune` is scheduled **daily** by the package. See [sessions.md](sessions.md#kafka). |
 | `signature:hub-admin {emp_no}` | bootstrap: verifies that person's current account, gives it `super_admin` via `assignRole()` (Shield / spatie), audits `admin.granted` (actor_type `console`). The person must have paired and identified first. |
 
 ---

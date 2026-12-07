@@ -10,9 +10,11 @@ use Kukux\DigitalSignature\Agent\AgentApiException;
 use Kukux\DigitalSignature\Agent\AgentJobService;
 use Kukux\DigitalSignature\Agent\AgentServer;
 use Kukux\DigitalSignature\Events\AgentJobUpdated;
+use Kukux\DigitalSignature\Hub\Sessions\HubSessions;
 use Kukux\DigitalSignature\Models\AgentJob;
 use Kukux\DigitalSignature\Models\HubBlock;
 use Kukux\DigitalSignature\Models\HubLogin;
+use Kukux\DigitalSignature\Models\HubSession;
 use Kukux\DigitalSignature\Models\Identity;
 use Kukux\DigitalSignature\Models\SignatureAudit;
 use Kukux\DigitalSignature\Models\SigningDevice;
@@ -28,7 +30,8 @@ use Kukux\DigitalSignature\Models\SigningDevice;
  *   (agent)            Touch ID / Windows Hello, then the existing
  *                      jobs/{uuid}/complete or /reject (AgentJobService)
  *   jobUpdated()       completed → approved, rejected → rejected
- *   poll()    browser  the same browser only; approved → signed in, once
+ *   poll()    browser  the same browser only; approved → signed in, once,
+ *                      with a hub session tied to that computer (HubSessions)
  *
  * The proof the agent signs covers sha256(uuid|match_code|browser hash), so
  * an approval can't be replayed onto another browser's challenge.
@@ -93,6 +96,16 @@ class HubLoginService
 
         Auth::loginUsingId((int) $login->user_id);
         $session->regenerate();
+
+        // A hub session tied to the computer that approved (docs/hub/sessions.md).
+        app(HubSessions::class)->start(
+            $session,
+            (int) $login->user_id,
+            $login->agentJob?->device,
+            HubSession::VIA_AGENT_LOGIN,
+            request()->ip(),
+            request()->userAgent(),
+        );
 
         return ['status' => 'approved', 'redirect' => app(HubRedirector::class)->afterSignIn(Auth::user())];
     }
@@ -243,7 +256,7 @@ class HubLoginService
     }
 
     /** Same /24 (IPv4) or /48 (IPv6): close enough for "the same building". */
-    private static function sameNetwork(string $a, string $b): bool
+    public static function sameNetwork(string $a, string $b): bool
     {
         $prefix = fn (string $ip): string => str_contains($ip, ':')
             ? implode(':', array_slice(explode(':', $ip), 0, 3))

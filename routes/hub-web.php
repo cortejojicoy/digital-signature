@@ -12,6 +12,8 @@ use Kukux\DigitalSignature\Hub\Identity\Http\Controllers\BreakGlassController;
 use Kukux\DigitalSignature\Hub\Identity\Http\Controllers\GuestPairingController;
 use Kukux\DigitalSignature\Hub\Identity\Http\Controllers\HubLoginController;
 use Kukux\DigitalSignature\Hub\Identity\Http\Controllers\LandingRedirectController;
+use Kukux\DigitalSignature\Hub\Sessions\Http\Controllers\AgentSessionsController;
+use Kukux\DigitalSignature\Hub\Sessions\Http\Controllers\HandoffController;
 use Kukux\DigitalSignature\Http\Middleware\AuthenticateAgent;
 use Kukux\DigitalSignature\Http\Middleware\EnsureAgentVersion;
 
@@ -35,6 +37,12 @@ Route::prefix('signature/hub')
         // Where a guest is sent to sign in (OAuth authorize uses this name).
         Route::get('landing', LandingRedirectController::class)->name('landing');
 
+        // "Open in browser" from the agent (docs/hub/sessions.md): single use.
+        Route::get('handoff/{code}', HandoffController::class)
+            ->where('code', '[A-Za-z0-9_-]{43,128}')
+            ->middleware('throttle:30,1,signature-hub-handoff')
+            ->name('handoff');
+
         Route::get('break-glass', [BreakGlassController::class, 'show'])->name('break-glass');
         Route::post('break-glass', [BreakGlassController::class, 'store'])->middleware('throttle:10,1,signature-hub-break-glass')->name('break-glass.store');
     });
@@ -46,4 +54,12 @@ Route::prefix('signature/agent')
     ->name('signature.agent.')
     ->group(function () {
         Route::post('logins/{challenge}/claim', [AgentLoginController::class, 'claim'])->whereUuid('challenge')->name('logins.claim');
+
+        // Device-bound sessions (docs/hub/sessions.md, contracts.md §4.6).
+        Route::post('web-sessions', [AgentSessionsController::class, 'open'])->name('web-sessions.open');
+        Route::get('sessions', [AgentSessionsController::class, 'index'])->name('sessions.index');
+        Route::delete('sessions', [AgentSessionsController::class, 'destroyAll'])->name('sessions.destroy-all');
+        Route::delete('sessions/{sid}', [AgentSessionsController::class, 'destroy'])
+            ->where('sid', 'hs_[0-9A-Za-z]{26}')->name('sessions.destroy');
+        Route::post('broadcasting/auth', [AgentSessionsController::class, 'auth'])->name('broadcasting.auth');
     });

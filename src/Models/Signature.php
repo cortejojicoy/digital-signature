@@ -62,6 +62,15 @@ class Signature extends Model
     }
 
     /**
+     * The desktop-agent approval this signature spent, if it was approved
+     * on a paired computer (AgentJobService::consume()).
+     */
+    public function agentJob(): HasOne
+    {
+        return $this->hasOne(AgentJob::class, 'signature_id');
+    }
+
+    /**
      * The first place this signature is stamped.
      *
      * Kept because most signatures land in exactly one spot and every existing
@@ -204,13 +213,14 @@ class Signature extends Model
     public function documentUseSummaries(int $limit = 20): array
     {
         return $this->documentUses()
-            ->with('device')
+            ->with(['device', 'agentJob'])
             ->latest('id')
             ->limit($limit)
             ->get()
             ->map(fn (self $use): string => implode(' · ', array_filter([
                 $use->signableTitle(),
                 $use->deviceSummary(),
+                $use->cardSummary(),
                 ($use->signed_at ?? $use->created_at)?->format('Y-m-d H:i'),
             ])))
             ->all();
@@ -252,6 +262,20 @@ class Signature extends Model
         }
 
         return $this->source === 'auto' ? 'Applied automatically' : 'No verified device';
+    }
+
+    /**
+     * "UPLB ID card 63F2 (self-enrolled)": the card tapped to approve this
+     * signature on a paired computer, as it was bound at the time. Null when
+     * no card was involved.
+     */
+    public function cardSummary(): ?string
+    {
+        $card = data_get($this->agentJob?->meta, 'card');
+
+        return is_array($card) && filled($card['hint'] ?? null)
+            ? RfidCard::describe((string) $card['hint'], $card['assurance'] ?? null)
+            : null;
     }
 
     /**

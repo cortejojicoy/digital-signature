@@ -10,8 +10,10 @@ use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Kukux\DigitalSignature\Enums\DeviceType;
 use Kukux\DigitalSignature\Exceptions\UnregisteredDeviceException;
+use Kukux\DigitalSignature\Hub\Sessions\HubSessions;
 use Kukux\DigitalSignature\Models\AgentPairing;
 use Kukux\DigitalSignature\Models\AgentToken;
+use Kukux\DigitalSignature\Models\HubSession;
 use Kukux\DigitalSignature\Models\SignatureAudit;
 use Kukux\DigitalSignature\Models\SigningDevice;
 use Kukux\DigitalSignature\Security\AgentCertificateValidator;
@@ -289,6 +291,11 @@ class AgentPairingService
         }
 
         $wasActive = $device->isActive();
+
+        // Its browsers are signed out as `released`, not the generic
+        // `device_unpaired` the revoke would give them (docs/hub/sessions.md).
+        app(HubSessions::class)->revokeForDevice($device, HubSession::RELEASED, $actorId);
+
         $this->registry->revoke($device);
 
         if ($wasActive) {
@@ -299,6 +306,45 @@ class AgentPairingService
                 'context'         => ['label' => $device->displayName()],
             ]);
         }
+    }
+
+    /**
+     * The agent's own Unpair (`DELETE /agent/device`). Its waiting jobs and
+     * re-pairings close with the device (Listeners\CloseDeviceWork).
+     */
+    public function unpairFromAgent(SigningDevice $device): void
+    {
+        $this->unpair($device, 'agent');
+    }
+
+    /**
+     * The owner revokes a device from their signing devices on the web. Only
+     * a computer records `agent.unpaired`; a browser key is just revoked.
+     */
+    public function unpairFromWeb(SigningDevice $device): void
+    {
+        $this->unpair($device, 'web');
+    }
+
+    /**
+     * One `agent.unpaired` row per unpair, kept apart from an admin's
+     * `agent.released`, so the history shows who did it.
+     */
+    private function unpair(SigningDevice $device, string $source): void
+    {
+        DB::transaction(function () use ($device, $source) {
+            $wasActive = $device->isActive();
+            $this->registry->revoke($device);
+
+            if ($wasActive && $device->kind === 'agent') {
+                SignatureAudit::record(SignatureAudit::AGENT_UNPAIRED, [
+                    'subject_user_id' => $device->user_id,
+                    'actor_user_id'   => $device->user_id,
+                    'device_id'       => $device->id,
+                    'context'         => ['label' => $device->displayName(), 'source' => $source],
+                ]);
+            }
+        });
     }
 
     public function reject(AgentPairing $pairing, int $userId): void

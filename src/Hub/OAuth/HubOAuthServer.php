@@ -56,9 +56,11 @@ class HubOAuthServer
     }
 
     /**
-     * A one-time authorization code for a signed-in, verified person.
+     * A one-time authorization code for a signed-in, verified person, from
+     * the hub session `$sid` (null for a session from before device-bound
+     * sessions, or break-glass).
      */
-    public function issueCode(HubApp $app, int $userId, string $redirectUri, string $codeChallenge): string
+    public function issueCode(HubApp $app, int $userId, string $redirectUri, string $codeChallenge, ?string $sid = null): string
     {
         $code = self::random();
 
@@ -68,6 +70,9 @@ class HubOAuthServer
             'user_id'        => $userId,
             'redirect_uri'   => $redirectUri,
             'code_challenge' => $codeChallenge,
+            // The hub session it came from (docs/hub/sessions.md), so the
+            // app can end its own session when that one ends.
+            'sid'            => $sid,
             'expires_at'     => now()->addSeconds((int) config('signature.hub.code_ttl', 60)),
         ]);
 

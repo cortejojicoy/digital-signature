@@ -6,12 +6,15 @@ use Filament\Facades\Filament;
 use Filament\Support\Facades\FilamentView;
 use Filament\View\PanelsRenderHook;
 use Illuminate\Console\Events\CommandStarting;
+use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
+use Kukux\DigitalSignature\Client\Console\HubConsumeCommand;
 use Kukux\DigitalSignature\Client\Console\HubRetryCommand;
 use Kukux\DigitalSignature\Client\Console\HubSyncCommand;
 use Kukux\DigitalSignature\Client\Console\HubSyncDocumentsCommand;
 use Kukux\DigitalSignature\Client\Exceptions\ClientMisconfiguredException;
+use Kukux\DigitalSignature\Client\Http\Middleware\EnsureHubSessionLive;
 use Kukux\DigitalSignature\Client\Jobs\ReportDocumentToHub;
 use Kukux\DigitalSignature\Contracts\SignatoryUserMapper;
 use Kukux\DigitalSignature\Events\DocumentSigned;
@@ -25,7 +28,8 @@ use Throwable;
 
 /**
  * Registered by SignatureServiceProvider only in the matching mode:
- * client mode: hub sign-in, mirrors, webhooks from the hub, hash-only signing (docs/hub/client.md).
+ * client mode: hub sign-in, mirrors, webhooks from the hub, hash-only signing (docs/hub/client.md),
+ * and sessions that end with the hub session they came from (docs/hub/sessions.md).
  *
  * What it switches off, rather than adds: devices. The hub holds every
  * signing computer and the agent pairs with it alone, so
@@ -40,6 +44,7 @@ class ClientServiceProvider extends ServiceProvider
         $this->app->singleton(HubSignatureSync::class);
         $this->app->singleton(HubSigning::class);
         $this->app->singleton(HubWebhookHandler::class);
+        $this->app->singleton(HubClientSessions::class);
 
         $this->app['config']->set('signature.devices.enabled', false);
     }
@@ -53,8 +58,12 @@ class ClientServiceProvider extends ServiceProvider
         $this->bindSignatoryMapper();
 
         if ($this->app->runningInConsole()) {
-            $this->commands([HubSyncCommand::class, HubRetryCommand::class, HubSyncDocumentsCommand::class]);
+            $this->commands([HubSyncCommand::class, HubRetryCommand::class, HubSyncDocumentsCommand::class, HubConsumeCommand::class]);
         }
+
+        // A session that came from a hub session ends with it
+        // (docs/hub/sessions.md). The panels get it from SignaturePlugin.
+        $this->app->make(Router::class)->pushMiddlewareToGroup('web', EnsureHubSessionLive::class);
 
         $this->registerLoginButton();
 

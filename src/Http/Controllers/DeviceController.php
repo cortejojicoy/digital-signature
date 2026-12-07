@@ -6,6 +6,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use InvalidArgumentException;
+use Kukux\DigitalSignature\Agent\AgentPairingService;
 use Kukux\DigitalSignature\Models\SigningDevice;
 use Kukux\DigitalSignature\Security\DeviceRegistry;
 
@@ -73,7 +74,8 @@ class DeviceController extends Controller
     {
         $device = $this->ownDevice($uuid);
 
-        $this->registry->revoke($device);
+        // Same as the devices list: a computer records agent.unpaired.
+        app(AgentPairingService::class)->unpairFromWeb($device);
 
         return response()->json(['device' => $this->present($device->refresh())]);
     }

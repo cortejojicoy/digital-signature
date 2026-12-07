@@ -38,6 +38,10 @@ use Kukux\DigitalSignature\Verification\CertificateStatus;
  * the hub can't be reached the local answer stands, marked `certificate:
  * unchecked`; signatures made before the app moved to the hub are unknown
  * there and keep their local answer.
+ *
+ * **UPLB ID card.** A signature approved with a tap of a bound card adds
+ * `card` ("UPLB ID card 63F2 (self-enrolled)"): four hex characters of a
+ * keyed digest, which say nothing about the card's number.
  */
 class SignatureVerificationController extends Controller
 {
@@ -46,7 +50,7 @@ class SignatureVerificationController extends Controller
         abort_unless(config('signature.verify.enabled', true), 404);
 
         $signature = Signature::query()
-            ->with(['user', 'session'])
+            ->with(['user', 'session', 'agentJob'])
             ->where('uuid', $uuid)
             ->first();
 
@@ -77,6 +81,10 @@ class SignatureVerificationController extends Controller
 
         if ($certificate !== null) {
             $payload['certificate'] = $certificate;
+        }
+
+        if ($valid && ($card = $signature->cardSummary()) !== null) {
+            $payload['card'] = $card;
         }
 
         if ($request->wantsJson()) {

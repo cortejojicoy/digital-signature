@@ -76,6 +76,11 @@
                     <dd>{{ \Illuminate\Support\Carbon::parse($signedAt)->format('j F Y, g:i a') }}</dd>
                 @endif
 
+                @if (! empty($card))
+                    <dt>Approved with</dt>
+                    <dd>{{ $card }}</dd>
+                @endif
+
                 <dt>Reference</dt>
                 <dd>{{ $reference }}</dd>
 

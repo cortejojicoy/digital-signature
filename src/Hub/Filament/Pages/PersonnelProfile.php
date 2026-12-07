@@ -7,6 +7,8 @@ use Filament\Pages\Page;
 use Filament\Panel;
 use Illuminate\Contracts\Support\Htmlable;
 use Illuminate\Support\Collection;
+use InvalidArgumentException;
+use Kukux\DigitalSignature\Agent\AgentCardService;
 use Kukux\DigitalSignature\Agent\AgentPairingService;
 use Kukux\DigitalSignature\Hub\Identity\AuditPresenter;
 use Kukux\DigitalSignature\Hub\Identity\HubApiBridge;
@@ -16,6 +18,7 @@ use Kukux\DigitalSignature\Hub\Identity\PersonnelStatus;
 use Kukux\DigitalSignature\Hub\Personnel;
 use Kukux\DigitalSignature\Models\HubHolder;
 use Kukux\DigitalSignature\Models\Identity;
+use Kukux\DigitalSignature\Models\RfidCard;
 use Kukux\DigitalSignature\Models\Signature;
 use Kukux\DigitalSignature\Models\SignatureAudit;
 use Kukux\DigitalSignature\Models\SigningDevice;
@@ -24,8 +27,9 @@ use Throwable;
 
 /**
  * Admin: one person (plan 1.7). Their identity (verify / reject), Devices
- * (full details, release), Signature (view, revoke), Certificate, the Apps
- * holding a mirror, and their Audit trail across every account they've had.
+ * (full details, release), UPLB ID cards (verify in person, revoke),
+ * Signature (view, revoke), Certificate, the Apps holding a mirror, and
+ * their Audit trail across every account they've had.
  */
 class PersonnelProfile extends Page
 {
@@ -73,6 +77,32 @@ class PersonnelProfile extends Page
         }
     }
 
+    /** The officer has checked the physical card against the person. */
+    public function verifyCard(int $id, AgentCardService $cards): void
+    {
+        if (($card = $this->ownCard($id)) === null) {
+            return;
+        }
+
+        try {
+            $cards->verifyInPerson($card, (int) auth()->id());
+        } catch (InvalidArgumentException $e) {
+            Notification::make()->title($e->getMessage())->danger()->send();
+
+            return;
+        }
+
+        Notification::make()->title("Card {$card->hint} verified in person.")->success()->send();
+    }
+
+    public function revokeCard(int $id, AgentCardService $cards): void
+    {
+        if (($card = $this->ownCard($id)) !== null && $card->isActive()) {
+            $cards->revoke($card, 'admin', (int) auth()->id());
+            Notification::make()->title("Card {$card->hint} revoked.")->success()->send();
+        }
+    }
+
     public function revokeSignature(HubApiBridge $api): void
     {
         $this->attempt(fn () => $api->revokeSignature($this->accountId(), 'revoked_by_admin', (int) auth()->id()), 'Signature and certificate revoked; apps were told.');
@@ -90,6 +120,12 @@ class PersonnelProfile extends Page
             'identity'     => $identity,
             'status'       => PersonnelStatus::label(PersonnelStatus::of($this->key)),
             'devices'      => $userId ? SigningDevice::query()->where('user_id', $userId)->orderByDesc('id')->get() : collect(),
+            // Only queried when on: an install that never re-ran the migration has no table.
+            'cardsEnabled' => $cardsEnabled = app(AgentCardService::class)->enabled(),
+            'cards'        => $userId && $cardsEnabled
+                ? RfidCard::query()->where('user_id', $userId)->with(['device', 'verifier'])->orderByRaw('revoked_at is null desc')->orderByDesc('id')->get()
+                : collect(),
+            'cardLabel'    => RfidCard::cardLabel(),
             'signature'    => $userId ? Signature::query()->where('user_id', $userId)->primary()->latest('id')->first() : null,
             'certificates' => $userId ? UserCertificate::query()->where('user_id', $userId)->latest('id')->limit(5)->get() : collect(),
             'apps'         => HubHolder::query()->where('personnel_key', $this->key)->with('app')->get(),
@@ -114,6 +150,13 @@ class PersonnelProfile extends Page
         } catch (Throwable) {
             return null;
         }
+    }
+
+    private function ownCard(int $id): ?RfidCard
+    {
+        return app(AgentCardService::class)->enabled()
+            ? RfidCard::query()->whereKey($id)->where('user_id', $this->accountId())->first()
+            : null;
     }
 
     /** The person's current account; their last one when they have none. */

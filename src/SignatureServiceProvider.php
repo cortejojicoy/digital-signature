@@ -8,7 +8,9 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\ServiceProvider;
 use Kukux\DigitalSignature\Console\InstallCommand;
+use Kukux\DigitalSignature\Events\DeviceRevoked;
 use Kukux\DigitalSignature\Events\SignatoryTurnReached;
+use Kukux\DigitalSignature\Listeners\CloseDeviceWork;
 use Kukux\DigitalSignature\Listeners\SendSignatureRequestedNotification;
 use Kukux\DigitalSignature\Console\ReleaseAgentComputer;
 use Kukux\DigitalSignature\Drivers\Certificates\CfsslDriver;
@@ -241,6 +243,10 @@ class SignatureServiceProvider extends ServiceProvider
 
         // Tell each signatory when a document is ready for them.
         Event::listen(SignatoryTurnReached::class, SendSignatureRequestedNotification::class);
+
+        // An unpaired computer's waiting jobs and re-pairings end with it,
+        // whoever unpaired it (agent, web, admin release, transfer).
+        Event::listen(DeviceRevoked::class, CloseDeviceWork::class);
 
         // The floating launcher. Registered here rather than in the plugin so
         // the component resolves on any panel the render hook fires for, and

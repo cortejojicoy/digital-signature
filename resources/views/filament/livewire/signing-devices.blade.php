@@ -3,8 +3,15 @@
 
     Own scoped styles (dsd-*), like the launcher, so it renders the same
     whatever Tailwind utilities the host panel's theme happens to compile.
+
+    Polls every 2 s while pairing; otherwise every 15 s while the account has
+    an active computer, so an unpair made in the agent shows without a reload
+    (.visible: not while the tab or the drawer is hidden).
 --}}
-<div class="dsd" @if ($pairingUuid) wire:poll.2s="refreshPairing" @endif>
+<div class="dsd"
+     @if ($pairingUuid) wire:poll.2s="refreshPairing"
+     @elseif ($computers->isNotEmpty()) wire:poll.15s.visible
+     @endif>
     <style>
         .dsd { --dsd-fg: #18181b; --dsd-muted: #71717a; --dsd-line: rgb(0 0 0 / .08); --dsd-soft: rgb(0 0 0 / .03);
                --dsd-ok: #15803d; --dsd-bad: #b91c1c; font-size: .875rem; color: var(--dsd-fg); }
@@ -257,5 +264,66 @@
                 </div>
             @endif
         </div>
+
+        @if ($cardsEnabled)
+            {{-- UPLB ID card (AgentCardService): bound by a tap on the paired computer's reader. --}}
+            <div class="dsd-agent" @if ($bindJobUuid) wire:poll.2s="refreshCardBinding" @endif>
+                <h4>{{ $cardLabel }} card</h4>
+
+                @if ($bindJobUuid)
+                    <p class="dsd-meta">
+                        Tap your {{ $cardLabel }} on the card reader when Kukux Sign Agent asks, then confirm with
+                        Touch ID or Windows Hello.
+                    </p>
+                    <div class="dsd-row">
+                        <a class="dsd-btn dsd-btn--primary" href="{{ $bindLink }}">Open in Kukux Sign Agent</a>
+                        <button type="button" class="dsd-btn" wire:click="cancelCardBinding">Cancel</button>
+                    </div>
+                @elseif ($card)
+                    <div class="dsd-list" style="margin-top:.5rem;">
+                        <div class="dsd-item" wire:key="dsd-card-{{ $card->id }}">
+                            <x-filament::icon icon="heroicon-o-identification" class="dsd-icon" />
+                            <div class="dsd-main">
+                                <p class="dsd-name">Card <span class="dsd-mono">{{ $card->hint }}</span></p>
+                                <p class="dsd-meta">
+                                    bound {{ ($card->bound_at ?? $card->created_at)?->format('M j, Y') }}
+                                    · {{ \Kukux\DigitalSignature\Models\RfidCard::transportLabel($card->transport) }}
+                                    @if ($card->verified_at)
+                                        · verified {{ $card->verified_at->format('M j, Y') }}
+                                    @endif
+                                </p>
+                                <div class="dsd-badges">
+                                    <span @class(['dsd-badge', 'dsd-badge--strong' => $card->isVerified()])>{{ ucfirst($card->assuranceLabel()) }}</span>
+                                </div>
+                            </div>
+                            <div class="dsd-actions">
+                                <button type="button" class="dsd-btn" wire:click="startCardBinding">Replace</button>
+                                <button
+                                    type="button"
+                                    class="dsd-btn dsd-btn--danger"
+                                    wire:click="revokeCard"
+                                    wire:confirm="Revoke card {{ $card->hint }}? It will no longer count for your signature{{ $cardRequired ? ', and you can\'t sign documents until you bind a card again' : '' }}."
+                                >Revoke</button>
+                            </div>
+                        </div>
+                    </div>
+                @else
+                    <p class="dsd-meta">
+                        Bind your {{ $cardLabel }} by tapping it on a card reader at your paired computer.
+                        Signing can then ask for a tap of that card as well as Touch ID or Windows Hello.
+                    </p>
+                    @if ($cardRequired)
+                        <p class="dsd-meta" style="margin-top:.35rem !important;"><strong>Signing documents here needs your {{ $cardLabel }}.</strong></p>
+                    @endif
+                    <div class="dsd-row">
+                        <button type="button" class="dsd-btn dsd-btn--primary" wire:click="startCardBinding">Bind {{ $cardLabel }}</button>
+                    </div>
+                @endif
+
+                <p class="dsd-meta" style="margin-top:.6rem !important;">
+                    Only a keyed fingerprint of the card is stored, never its number. If you lose your {{ $cardLabel }}, revoke it here.
+                </p>
+            </div>
+        @endif
     @endif
 </div>

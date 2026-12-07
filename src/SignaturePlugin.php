@@ -321,6 +321,12 @@ class SignaturePlugin implements Plugin
             return;
         }
 
+        // Client mode: a session that came from a hub session ends with it
+        // (docs/hub/sessions.md). Persistent, so Livewire requests check too.
+        if (SignatureMode::isClient()) {
+            $panel->authMiddleware([\Kukux\DigitalSignature\Client\Http\Middleware\EnsureHubSessionLive::class], isPersistent: true);
+        }
+
         // Client mode: a person's signature is managed only at the hub, so the
         // Signatures resource is never registered here (docs/hub/client.md).
         if ($this->registerResource && config('signature.resource.enabled', true) && ! SignatureMode::isClient()) {

@@ -36,6 +36,9 @@
         "pestphp/pest-plugin-laravel": "^2.0 || ^3.0 || ^4.0",
         "phpstan/phpstan": "^1.10"
     },
+    "suggest": {
+        "mateusjunges/laravel-kafka": "Hub: publish session and device events (SIGNATURE_HUB_EVENTS_DRIVER=kafka, signature:hub-relay). Client: signature:hub-consume. See docs/hub/sessions.md."
+    },
     "autoload": {
         "psr-4": {
             "Kukux\\DigitalSignature\\": "src/"

@@ -634,6 +634,38 @@ return [
             'subject_binding' => env('SIGNATURE_AGENT_PKCS12_SUBJECT_BINDING', 'none'),
             'one_device_per_certificate' => env('SIGNATURE_AGENT_PKCS12_ONE_DEVICE', true),
         ],
+
+        /*
+        | UPLB ID cards (RFID). A user binds their ID card by tapping it on a
+        | USB reader at their paired computer; signing jobs can then require
+        | a tap of that card. The agent sends only a salted digest of the
+        | card's UID, signed together with the job by its identity key. Off
+        | by default. Docs: desktop-agent.md#uplb-id-cards-rfid.
+        |
+        | salt: 32 random bytes, base64url. Sent to agents with each job, so
+        |   one card gives a different digest on every installation. Must
+        |   stay stable: changing it unbinds every card.
+        | pepper: keys the HMAC the database stores instead of the digest.
+        |   Never sent, never in the database; treat it like APP_KEY.
+        |
+        |   php -r 'foreach (["SALT", "PEPPER"] as $k) echo "SIGNATURE_AGENT_RFID_$k=", rtrim(strtr(base64_encode(random_bytes(32)), "+/", "-_"), "="), PHP_EOL;'
+        |
+        | require_for_signing: signing a document (sign_receipt jobs) needs a
+        |   tap of the signer's bound card; signers without one are told to
+        |   bind it first.
+        | allow_hid_wedge: accept keyboard-type readers as well as PC/SC
+        |   ones. They are easier to fake, so they are refused by default.
+        | card_label: what the card is called, by the agent ("Tap your UPLB
+        |   ID") and on these pages. Trimmed, at most 40 characters.
+        */
+        'rfid' => [
+            'enabled'             => env('SIGNATURE_AGENT_RFID', false),
+            'salt'                => env('SIGNATURE_AGENT_RFID_SALT'),
+            'pepper'              => env('SIGNATURE_AGENT_RFID_PEPPER'),
+            'require_for_signing' => env('SIGNATURE_AGENT_RFID_REQUIRE_FOR_SIGNING', false),
+            'allow_hid_wedge'     => env('SIGNATURE_AGENT_RFID_ALLOW_HID_WEDGE', false),
+            'card_label'          => env('SIGNATURE_AGENT_RFID_CARD_LABEL', 'UPLB ID'),
+        ],
     ],
 
     /*
@@ -769,6 +801,59 @@ return [
         'downloads' => [
             'mac'     => env('SIGNATURE_HUB_AGENT_MAC_URL'),
             'windows' => env('SIGNATURE_HUB_AGENT_WINDOWS_URL'),
+        ],
+
+        // Web sessions tied to the paired computer (docs/hub/sessions.md).
+        // Unpairing the computer, "Sign out everywhere" in the agent, an
+        // admin release, separation and a transfer end them, here and in
+        // every app.
+        'sessions' => [
+            'idle'        => (int) env('SIGNATURE_HUB_SESSION_IDLE', 7200),      // seconds without a request
+            'absolute'    => (int) env('SIGNATURE_HUB_SESSION_ABSOLUTE', 43200), // seconds at most, however active
+            'handoff_ttl' => 60,     // seconds an "Open in browser" link from the agent lives
+            // Refuse an "Open in browser" link opened from another network
+            // than the agent's request (/24, /48). Off: allow and audit it.
+            'handoff_same_network' => (bool) env('SIGNATURE_HUB_HANDOFF_SAME_NETWORK', true),
+            // The private channel each user's open tabs listen on, for
+            // "your session ended". {id} is the user's id.
+            'user_channel' => env('SIGNATURE_HUB_USER_CHANNEL', 'App.Models.User.{id}'),
+            // Where the desktop agent reaches Reverb (or Pusher) for live
+            // updates of its session list. Empty: the broadcasting
+            // connection's own host, port and scheme. Set these when that
+            // host is internal (Reverb's server address), e.g. to the
+            // VITE_REVERB_* values browsers use.
+            'live_updates' => [
+                'host'   => env('SIGNATURE_HUB_REVERB_HOST', env('VITE_REVERB_HOST')),
+                'port'   => env('SIGNATURE_HUB_REVERB_PORT', env('VITE_REVERB_PORT')),
+                'scheme' => env('SIGNATURE_HUB_REVERB_SCHEME', env('VITE_REVERB_SCHEME')),
+            ],
+        ],
+
+        // Session and device events for other apps (docs/hub/sessions.md).
+        //   driver none   no outbox, no relay
+        //   driver kafka  written to the outbox, published by
+        //                 `php artisan signature:hub-relay` (needs
+        //                 mateusjunges/laravel-kafka and its config/kafka.php)
+        // Webhooks: also send session.ended / session.revoked to holder apps
+        // over the existing signed webhooks, for apps without broker access.
+        'events' => [
+            'driver'   => env('SIGNATURE_HUB_EVENTS_DRIVER', 'none'),
+            'topics'   => [
+                'session' => env('SIGNATURE_HUB_TOPIC_SESSION', 'SIGNATURE_HUB.LIVE.session'),
+                'device'  => env('SIGNATURE_HUB_TOPIC_DEVICE', 'SIGNATURE_HUB.LIVE.device'),
+            ],
+            'webhooks'  => (bool) env('SIGNATURE_HUB_SESSION_WEBHOOKS', true),
+            'batch'     => 100,  // outbox rows the relay sends per pass
+            'keep_days' => 7,    // published rows are pruned after this many days
+        ],
+
+        // ── client mode: hub session events ──────────────────────────────
+        // `php artisan signature:hub-consume` reads the hub's session topic
+        // and ends this app's sessions that came from a hub session that
+        // ended. The group id is this app's own (one per app, never shared).
+        'consumer' => [
+            'group_id' => env('SIGNATURE_HUB_CONSUMER_GROUP_ID'),
+            'topic'    => env('SIGNATURE_HUB_TOPIC_SESSION', 'SIGNATURE_HUB.LIVE.session'),
         ],
     ],
 

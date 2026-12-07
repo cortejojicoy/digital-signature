@@ -17,6 +17,8 @@ use Kukux\DigitalSignature\Models\SignatureAudit;
  *   person.separated        the same
  *   signature.flagged       log it and leave an audit row naming the local
  *                           signatures made from the flagged hashes
+ *   session.ended           sign out the sessions here that came from that
+ *   session.revoked         hub session (HubClientSessions)
  *
  * Webhooks only keep screens and trays accurate. Revocation is enforced by
  * the hub refusing at sign time, so a missed one is a display issue (R6).
@@ -48,6 +50,8 @@ class HubWebhookHandler
             ),
             'person.separated'       => $this->sync->revoke((string) ($data['sub'] ?? ''), null, 'separated'),
             'signature.flagged'      => $this->signatureFlagged($data),
+            // Device-bound sessions, for apps without broker access (docs/hub/sessions.md).
+            'session.ended', 'session.revoked' => app(HubClientSessions::class)->handle(['type' => $event] + $data),
             default                  => Log::info('Ignored an unknown hub webhook.', ['event' => $event]),
         };
     }
