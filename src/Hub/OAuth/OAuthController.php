@@ -10,8 +10,10 @@ use Illuminate\Support\Facades\Route;
 use Kukux\DigitalSignature\Hub\Api\HubApiException;
 use Kukux\DigitalSignature\Hub\Api\People;
 use Kukux\DigitalSignature\Hub\Api\ValidatesInput;
+use Kukux\DigitalSignature\Hub\Sessions\HubSessions;
 use Kukux\DigitalSignature\Models\HubApp;
 use Kukux\DigitalSignature\Models\HubHolder;
+use Kukux\DigitalSignature\Models\HubSession;
 
 /**
  * OAuth for apps (docs/hub/contracts.md §2.1):
@@ -107,7 +109,8 @@ class OAuthController extends Controller
         // specimen and gets their webhooks.
         HubHolder::link($app->id, $personnelKey);
 
-        $code = $this->oauth->issueCode($app, (int) $user->getAuthIdentifier(), $redirectUri, $challenge);
+        $sid = $request->session()->get(HubSessions::SESSION_KEY);
+        $code = $this->oauth->issueCode($app, (int) $user->getAuthIdentifier(), $redirectUri, $challenge, is_string($sid) ? $sid : null);
 
         return redirect()->away($this->withQuery($redirectUri, array_filter(
             ['code' => $code, 'state' => $state],
@@ -155,7 +158,26 @@ class OAuthController extends Controller
             throw new HubApiException(400, 'invalid_grant', 'This account is no longer linked to a verified person.');
         }
 
-        return $this->oauth->issuePersonToken($app, $userId) + ['sub' => $key];
+        return $this->oauth->issuePersonToken($app, $userId) + ['sub' => $key] + $this->sessionClaims($code->sid);
+    }
+
+    /**
+     * Which hub session, and which computer, this sign-in came from
+     * (docs/hub/sessions.md): the app keeps `sid` beside its own session and
+     * ends it when the hub says that session ended. Absent for a code from
+     * a session without one.
+     *
+     * @return array{sid?: string, device?: string}
+     */
+    private function sessionClaims(?string $sid): array
+    {
+        if ($sid === null) {
+            return [];
+        }
+
+        $session = HubSession::query()->where('sid', $sid)->with('device')->first();
+
+        return array_filter(['sid' => $sid, 'device' => $session?->device?->uuid], fn ($v) => $v !== null);
     }
 
     /**
