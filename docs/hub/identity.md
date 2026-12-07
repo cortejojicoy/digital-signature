@@ -257,7 +257,9 @@ for at most two people:
 | Command | |
 |---|---|
 | `signature:prune-provisional [--dry-run]` | deletes provisional accounts older than the pairing TTL with no device and no transfer (R10). Scheduled **hourly** by the package. |
-| `signature:hub-relay [--once] [--prune]` | publishes session and device events from the outbox to Kafka, in order (`SIGNATURE_HUB_EVENTS_DRIVER=kafka`); long-lived. `--prune` is scheduled **daily** by the package. See [sessions.md](sessions.md#kafka). |
+| `signature:hub-relay [--once] [--prune] [--check]` | publishes session, device and signature events from the outbox to Kafka, in order (`SIGNATURE_HUB_EVENTS_DRIVER=kafka`); long-lived. `--prune` is scheduled **daily** and `--check` (an error when events wait longer than `hub.events.alert_after`) **every five minutes** by the package. See [sessions.md](sessions.md#kafka). |
+| `signature:hub-webhook-feed` | with `SIGNATURE_HUB_WEBHOOKS_FROM=kafka`, writes the broadcast webhooks from the session and signature topics; long-lived, next to the relay. See [sessions.md](sessions.md#webhooks-from-kafka-phase-4). |
+| `signature:hub-app-delivery <client_id> [webhooks\|kafka]` | whether an app gets the hub's broadcast events as webhooks or reads them from Kafka. |
 | `signature:hub-admin {emp_no}` | bootstrap: verifies that person's current account, gives it `super_admin` via `assignRole()` (Shield / spatie), audits `admin.granted` (actor_type `console`). The person must have paired and identified first. |
 
 ---

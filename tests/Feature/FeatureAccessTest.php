@@ -8,7 +8,7 @@ use Kukux\DigitalSignature\Filament\Actions\RouteForSignaturesAction;
 use Kukux\DigitalSignature\Filament\Actions\SignDocumentAction;
 use Kukux\DigitalSignature\Filament\Livewire\SignatureLauncher;
 use Kukux\DigitalSignature\Filament\Livewire\SigningDevices;
-use Kukux\DigitalSignature\Filament\Pages\V4\PdfTemplateDesigner;
+use Kukux\DigitalSignature\Filament\Pages\PdfTemplateDesigner;
 use Kukux\DigitalSignature\Hub\Identity\HubAccess;
 use Kukux\DigitalSignature\Models\FeatureRule;
 use Kukux\DigitalSignature\Models\SigningSession;

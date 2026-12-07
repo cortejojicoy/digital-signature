@@ -4,6 +4,8 @@ namespace Kukux\DigitalSignature\Hub;
 
 use Illuminate\Auth\Events\Logout;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Contracts\Http\Kernel as HttpKernelContract;
+use Illuminate\Foundation\Http\Kernel as HttpKernel;
 use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
@@ -95,6 +97,22 @@ class HubIdentityServiceProvider extends ServiceProvider
         // Every web request outside the panels (OAuth authorize, Livewire,
         // the landing's scripts); HubPanels adds it to the panels' own stacks.
         $this->app->make(Router::class)->pushMiddlewareToGroup('web', EnsureHubSessionActive::class);
+
+        // The HTTP kernel copies its own middleware groups onto the router
+        // when it is built, replacing the router's. Where it is built after
+        // this provider boots (Laravel 13 / Testbench 11), the push above is
+        // lost, so the kernel's copy of `web` gets it too.
+        $appendToKernel = static function ($kernel): void {
+            if ($kernel instanceof HttpKernel && isset($kernel->getMiddlewareGroups()['web'])) {
+                $kernel->appendMiddlewareToGroup('web', EnsureHubSessionActive::class);
+            }
+        };
+
+        if ($this->app->resolved(HttpKernelContract::class)) {
+            $appendToKernel($this->app->make(HttpKernelContract::class));
+        } else {
+            $this->app->afterResolving(HttpKernelContract::class, $appendToKernel);
+        }
 
         Event::listen(Logout::class, EndHubSessionOnLogout::class);
         Event::listen(DeviceRevoked::class, EndDeviceSessions::class);

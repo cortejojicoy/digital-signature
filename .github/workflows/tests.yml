@@ -116,10 +116,17 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          # pdfjs-dist 6 declares engines.node >=22.13.
+          node-version: '22'
+          cache: npm
 
-      # No install step: the test deliberately uses nothing but Node built-ins.
-      - name: Run placement checks
+      # The placement/coords/layout tests use only Node built-ins, but the
+      # verification tests import the shipped verifier, which needs asn1js and
+      # pkijs from package-lock.json.
+      - name: Install JS dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run JS checks
         run: npm run test:js
 
 # NOTE — deliberately no PHPStan or Pint job yet.

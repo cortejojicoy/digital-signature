@@ -103,11 +103,21 @@ Body: `{"id","event","created_at","data":{…}}`. 2xx = delivered.
 | `signature.revoked` | `{"sub","uuid","reason","window"?:{"from","to"}}` |
 | `person.separated` | `{"sub"}` |
 | `signature.flagged` | `{"sub","document_hashes":[],"window":{"from","to"}}` |
-| `session.ended` | `{"id","type","version","occurred_at","sub","sid","device_uuid","reason"}`: the person signed out, or it expired ([sessions.md](sessions.md)) |
+| `session.ended` | `{"id","occurred_at","sub","sid","device_uuid","reason","app"}` (the Kafka event without `type` and `version`): the person signed out, or it expired ([sessions.md](sessions.md)) |
 | `session.revoked` | Same: ended for them (`sign_out_everywhere`, `device_unpaired`, `released`, `separated`, `transferred`) |
 
 App side: `POST /signature/hub/webhook` (client mode), tolerance
 `hub.webhook_tolerance`, dedupe on `X-Signature-Hub-Id` via `HubEvent`.
+
+With hub events on Kafka, every event above except `sign_request.completed`
+is also published (`signature.*` and `person.separated` to
+`SIGNATURE_HUB.LIVE.signature`, `session.*` to `SIGNATURE_HUB.LIVE.session`):
+the same `data` plus the envelope `id`, `type`, `version`, `occurred_at`,
+`app`. An app marked `reads_kafka` (`signature:hub-app-delivery <app> kafka`)
+gets those from the topics instead of as webhooks. With
+`SIGNATURE_HUB_WEBHOOKS_FROM=kafka` the webhooks themselves are written from
+the topics by `signature:hub-webhook-feed`; their body doesn't change.
+([sessions.md](sessions.md#webhooks-from-kafka-phase-4))
 
 ---
 
