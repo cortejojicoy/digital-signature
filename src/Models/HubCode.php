@@ -10,7 +10,7 @@ class HubCode extends Model
 {
     protected $table = 'digital_signature_hub_codes';
 
-    protected $fillable = ['code_hash', 'app_id', 'user_id', 'redirect_uri', 'code_challenge', 'expires_at', 'used_at'];
+    protected $fillable = ['code_hash', 'app_id', 'user_id', 'redirect_uri', 'code_challenge', 'sid', 'expires_at', 'used_at'];
 
     protected $casts = [
         'expires_at' => 'datetime',

@@ -43,8 +43,20 @@ class SignatureAudit extends Model
     /** An admin freed a computer from the account it was paired with. */
     public const AGENT_RELEASED = 'agent.released';
 
+    /** The owner unpaired a computer: from the agent (`context.source = agent`) or the web (`web`). */
+    public const AGENT_UNPAIRED = 'agent.unpaired';
+
     /** The issuer revoked a computer's imported certificate: the device was revoked with it. */
     public const AGENT_CERTIFICATE_REVOKED = 'agent.certificate_revoked';
+
+    /** A UPLB ID card was bound to the account (Agent\AgentCardService). */
+    public const RFID_BOUND = 'rfid.bound';
+
+    /** A UPLB ID card stopped counting: lost, replaced, or by an admin. */
+    public const RFID_REVOKED = 'rfid.revoked';
+
+    /** An officer checked the physical card against its holder. */
+    public const RFID_VERIFIED = 'rfid.verified';
 
     // ── Hub mode (docs/hub/index.md) ──────────────────────────────────────
     public const IDENTITY_CLAIMED = 'identity.claimed';
@@ -66,6 +78,12 @@ class SignatureAudit extends Model
     public const LOGIN_REJECTED = 'login.rejected';
 
     public const BREAK_GLASS_USED = 'login.break_glass';
+
+    /** The desktop agent opened the hub in a browser (Hub\Sessions\WebSessionHandoff). */
+    public const LOGIN_AGENT_OPEN = 'login.agent_open';
+
+    /** Hub sessions ended by someone other than the browser that held them (docs/hub/sessions.md). */
+    public const HUB_SESSIONS_REVOKED = 'hub.sessions_revoked';
 
     public const HUB_SIGN_REQUESTED = 'hub.sign_requested';
 
