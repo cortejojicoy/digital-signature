@@ -11,6 +11,7 @@ use Kukux\DigitalSignature\Agent\AgentJobService;
 use Kukux\DigitalSignature\Console\Hub\Identity\HubAdminCommand;
 use Kukux\DigitalSignature\Console\Hub\Identity\PruneProvisionalCommand;
 use Kukux\DigitalSignature\Console\Hub\Sessions\HubRelayCommand;
+use Kukux\DigitalSignature\Console\Hub\Webhooks\HubWebhookFeedCommand;
 use Kukux\DigitalSignature\Contracts\HubEventPublisher;
 use Kukux\DigitalSignature\Contracts\PersonnelDirectory;
 use Kukux\DigitalSignature\Events\AgentJobUpdated;
@@ -71,13 +72,19 @@ class HubIdentityServiceProvider extends ServiceProvider
         $this->bootSessions();
 
         if ($this->app->runningInConsole()) {
-            $this->commands([PruneProvisionalCommand::class, HubAdminCommand::class, HubRelayCommand::class]);
+            $this->commands([PruneProvisionalCommand::class, HubAdminCommand::class, HubRelayCommand::class, HubWebhookFeedCommand::class]);
 
             $this->callAfterResolving(Schedule::class, function (Schedule $schedule) {
                 // Abandoned "Pair this computer" accounts (R10).
                 $schedule->command('signature:prune-provisional')->hourly()->withoutOverlapping();
                 // Published events past hub.events.keep_days.
                 $schedule->command('signature:hub-relay --prune')->daily()->withoutOverlapping();
+
+                // A stuck relay: an error in the log once events wait longer
+                // than hub.events.alert_after seconds.
+                if (config('signature.hub.events.driver', 'none') === 'kafka') {
+                    $schedule->command('signature:hub-relay --check')->everyFiveMinutes()->withoutOverlapping();
+                }
             });
         }
     }

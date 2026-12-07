@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Kukux\DigitalSignature\Console\Hub\Api\HubAppCommand;
+use Kukux\DigitalSignature\Console\Hub\Api\HubAppDeliveryCommand;
 use Kukux\DigitalSignature\Console\Hub\Api\HubAuditMirrorsCommand;
 use Kukux\DigitalSignature\Console\Hub\Api\HubWebhooksCommand;
 use Kukux\DigitalSignature\Events\AgentJobUpdated;
@@ -69,6 +70,7 @@ class HubApiServiceProvider extends ServiceProvider
         if ($this->app->runningInConsole()) {
             $this->commands([
                 HubAppCommand::class,
+                HubAppDeliveryCommand::class,
                 HubWebhooksCommand::class,
                 HubAuditMirrorsCommand::class,
             ]);
