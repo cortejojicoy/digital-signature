@@ -5,6 +5,7 @@ namespace Kukux\DigitalSignature\Hub\Webhooks;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Kukux\DigitalSignature\Hub\Api\People;
+use Kukux\DigitalSignature\Hub\Events\HubEvents;
 use Kukux\DigitalSignature\Models\HubApp;
 use Kukux\DigitalSignature\Models\HubHolder;
 use Kukux\DigitalSignature\Models\HubSignRequest;
@@ -19,13 +20,39 @@ use Kukux\DigitalSignature\Models\Signature;
  * Recipients: the active apps that hold a mirror of that person
  * (HubHolder) and have a webhook URL, except `sign_request.completed`, which
  * goes only to the app that asked.
+ *
+ * With Kafka on (docs/hub/sessions.md, phase 4) the broadcast events
+ * (signature.*, person.separated) are also published to the signature topic,
+ * and apps that read Kafka themselves (`reads_kafka`) get no webhook for
+ * them. With webhooks_from = kafka the hub writes none of those webhooks as
+ * events happen: signature:hub-webhook-feed writes them from the topic
+ * through fanOut(), so every event has one source.
  */
 class HubNotifier
 {
+    /** Sent to every holder; also on Kafka. sign_request.completed is per app. */
+    public const BROADCAST = ['signature.updated', 'signature.revoked', 'signature.flagged', 'person.separated', 'session.ended', 'session.revoked'];
+
     public function __construct(
         private readonly People $people,
         private readonly HubWebhookDispatcher $dispatcher,
     ) {}
+
+    /**
+     * Webhooks for one broadcast event, to the person's holder apps that
+     * don't read Kafka. signature:hub-webhook-feed calls this for each event
+     * it reads; so does the hub itself when webhooks come from the hub.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    public function fanOut(string $personnelKey, string $event, array $data): int
+    {
+        if (! in_array($event, self::BROADCAST, true)) {
+            return 0;
+        }
+
+        return $this->toHolders($personnelKey, $event, $data, force: true);
+    }
 
     public function signatureUpdated(string $personnelKey): void
     {
@@ -115,16 +142,34 @@ class HubNotifier
     }
 
     /**
+     * A broadcast event: on Kafka when it's on, and as webhooks to the
+     * holders, unless signature:hub-webhook-feed writes those (`force`: it's
+     * the feed, or a session event already sorted by HubEvents).
+     *
      * @param  array<string, mixed>  $data
      */
-    private function toHolders(string $personnelKey, string $event, array $data): void
+    private function toHolders(string $personnelKey, string $event, array $data, bool $force = false): int
     {
+        $events = app(HubEvents::class);
+
+        if (! $force && ! str_starts_with($event, 'session.')) {
+            $events->record('signature', $event, $personnelKey, null, $data);
+
+            if ($events->webhooksFromKafka()) {
+                return 0;
+            }
+        }
+
         $apps = HubApp::query()
             ->whereIn('id', HubHolder::query()->where('personnel_key', $personnelKey)->select('app_id'))
             ->get()
-            ->filter(fn (HubApp $app) => $this->receives($app));
+            ->filter(fn (HubApp $app) => $this->receives($app))
+            // It reads the topics itself: a webhook would be a second copy.
+            ->reject(fn (HubApp $app) => $app->reads_kafka && $events->enabled());
 
         $this->dispatch($apps->map(fn (HubApp $app) => $this->write($app, $event, $data))->all());
+
+        return $apps->count();
     }
 
     private function receives(?HubApp $app): bool
