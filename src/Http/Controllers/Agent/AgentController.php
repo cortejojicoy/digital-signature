@@ -7,12 +7,13 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Routing\Controller;
 use Kukux\DigitalSignature\Agent\AgentApiException;
+use Kukux\DigitalSignature\Agent\AgentCardService;
 use Kukux\DigitalSignature\Agent\AgentJobService;
 use Kukux\DigitalSignature\Agent\AgentPairingService;
 use Kukux\DigitalSignature\Agent\AgentPresenceService;
 use Kukux\DigitalSignature\Http\Middleware\AuthenticateAgent;
 use Kukux\DigitalSignature\Models\SigningDevice;
-use Kukux\DigitalSignature\Security\DeviceRegistry;
+use Kukux\DigitalSignature\Support\SignatureMode;
 
 /**
  * Every endpoint the desktop agent calls, under /signature/agent.
@@ -71,16 +72,25 @@ class AgentController extends Controller
             ])
             ->all();
 
-        return response()->json([
+        $status = [
             'device'        => ['uuid' => $device->uuid, 'label' => $device->displayName(), 'status' => $device->status],
             'user'          => ['id' => (string) $device->user_id, 'name' => (string) ($user->name ?? $user->email ?? '')],
             'other_devices' => $others,
-        ]);
+        ];
+
+        // Only the hub has "Open in browser" and the session list
+        // (docs/hub/sessions.md); a standalone server's status is unchanged.
+        if (SignatureMode::isHub()) {
+            $status['features'] = ['web_sessions' => true];
+        }
+
+        return response()->json($status);
     }
 
-    public function unpair(Request $request, DeviceRegistry $registry): Response
+    /** Still 204 with no body: the agent only looks for 2xx or 401. */
+    public function unpair(Request $request): Response
     {
-        $registry->revoke($this->device($request));
+        $this->pairings->unpairFromAgent($this->device($request));
 
         return response()->noContent();
     }
@@ -92,7 +102,7 @@ class AgentController extends Controller
 
     public function completeJob(Request $request, string $job): JsonResponse
     {
-        return response()->json($this->jobs->complete($this->device($request), $job, $this->string($request, 'proof', 2048)));
+        return response()->json($this->jobs->complete($this->device($request), $job, $this->string($request, 'proof', 2048), $this->card($request)));
     }
 
     public function rejectJob(Request $request, string $job): JsonResponse
@@ -124,6 +134,48 @@ class AgentController extends Controller
         }
 
         return $body;
+    }
+
+    /**
+     * The card tap a job completion may carry (AgentCardService): the
+     * digest and reader transport exactly as specified, the card type
+     * normalised to `unknown` when it is one this server doesn't know.
+     *
+     * @return array{digest: string, transport: string, card_type: string}|null
+     */
+    private function card(Request $request): ?array
+    {
+        $card = $this->body($request)['card'] ?? null;
+
+        if ($card === null) {
+            return null;
+        }
+
+        if (! is_array($card) || array_is_list($card)) {
+            throw new AgentApiException(422, 'invalid_request', 'Missing or invalid `card`.');
+        }
+
+        $digest = $card['digest'] ?? null;
+        $transport = $card['transport'] ?? null;
+        $type = $card['card_type'] ?? null;
+
+        if (! is_string($digest) || ! preg_match('/^[0-9a-f]{64}$/', $digest)) {
+            throw new AgentApiException(422, 'invalid_request', 'Missing or invalid `card.digest`.');
+        }
+
+        if (! is_string($transport) || ! in_array($transport, AgentCardService::TRANSPORTS, true)) {
+            throw new AgentApiException(422, 'invalid_request', 'Missing or invalid `card.transport`.');
+        }
+
+        if ($type !== null && (! is_string($type) || strlen($type) > 32)) {
+            throw new AgentApiException(422, 'invalid_request', 'Invalid `card.card_type`.');
+        }
+
+        return [
+            'digest'    => $digest,
+            'transport' => $transport,
+            'card_type' => in_array($type, AgentCardService::CARD_TYPES, true) ? $type : 'unknown',
+        ];
     }
 
     private function string(Request $request, string $key, int $max): string
