@@ -1045,6 +1045,15 @@ return new class extends Migration
             }
         }
 
+        // The app reads the hub's Kafka topics itself: broadcast events
+        // (session.*, signature.*, person.separated) are not also sent to it
+        // as webhooks. sign_request.completed always is.
+        if (! Schema::hasColumn('digital_signature_hub_apps', 'reads_kafka')) {
+            Schema::table('digital_signature_hub_apps', function (Blueprint $t) {
+                $t->boolean('reads_kafka')->default(false);
+            });
+        }
+
         // The hub session an authorization code was issued from, so the app
         // learns which hub session (and computer) its sign-in came from.
         if (! Schema::hasColumn('digital_signature_hub_codes', 'sid')) {
