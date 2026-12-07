@@ -90,6 +90,50 @@
             @endif
         </div>
 
+        @if ($cardsEnabled)
+            <div class="dsh-card">
+                <h3>{{ $cardLabel }} cards</h3>
+                @if ($cards->isEmpty())
+                    <p class="dsh-meta">No card bound.</p>
+                @else
+                    <table class="dsh-table">
+                        <thead><tr><th>Card</th><th>Assurance</th><th>Bound</th><th>Reader</th><th>Status</th><th></th></tr></thead>
+                        <tbody>
+                            @foreach ($cards as $card)
+                                <tr wire:key="dsh-card-{{ $card->id }}">
+                                    <td>
+                                        <span class="dsh-name dsh-mono">{{ $card->hint }}</span>
+                                        <span class="dsh-meta" style="display: block;">{{ str_replace('_', ' ', $card->card_type) }}{{ $card->device ? ' · on '.$card->device->displayName() : '' }}</span>
+                                    </td>
+                                    <td>
+                                        {{ ucfirst($card->assuranceLabel()) }}
+                                        @if ($card->verified_at)
+                                            <span class="dsh-meta" style="display: block;">{{ $card->verifier?->name ?? 'Officer #'.$card->verified_by }} · {{ $card->verified_at->format('M j, Y') }}</span>
+                                        @endif
+                                    </td>
+                                    <td>{{ ($card->bound_at ?? $card->created_at)?->format('M j, Y') }}</td>
+                                    <td>{{ \Kukux\DigitalSignature\Models\RfidCard::transportLabel($card->transport) }}</td>
+                                    <td>{{ $card->isActive() ? 'Active' : 'Revoked '.$card->revoked_at->format('M j, Y').($card->revoked_reason ? ' ('.$card->revoked_reason.')' : '') }}</td>
+                                    <td>
+                                        @if ($card->isActive())
+                                            <div class="dsh-row" style="margin: 0;">
+                                                @if (! $card->isVerified())
+                                                    <x-filament::button size="sm" color="success" wire:click="verifyCard({{ $card->id }})"
+                                                        wire:confirm="Verify card {{ $card->hint }} in person? Check the physical {{ $cardLabel }} against {{ $person?->name ?? 'this person' }} first.">Verify in person</x-filament::button>
+                                                @endif
+                                                <x-filament::button size="sm" color="danger" wire:click="revokeCard({{ $card->id }})"
+                                                    wire:confirm="Revoke card {{ $card->hint }}? It will no longer count for this person's signature.">Revoke</x-filament::button>
+                                            </div>
+                                        @endif
+                                    </td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                @endif
+            </div>
+        @endif
+
         <div class="dsh-card">
             <h3>Apps holding a copy</h3>
             @forelse ($apps as $holder)
