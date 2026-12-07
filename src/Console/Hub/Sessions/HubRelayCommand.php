@@ -18,6 +18,9 @@ use Throwable;
  *   php artisan signature:hub-relay --once     one pass, then stop
  *   php artisan signature:hub-relay --prune    delete rows published more
  *                                              than hub.events.keep_days ago
+ *   php artisan signature:hub-relay --check    fail (and log an error) when an
+ *                                              event has waited longer than
+ *                                              hub.events.alert_after seconds
  *
  * In order, oldest first, and it stops a pass at the first failure: a later
  * event for the same person must never overtake an earlier one (a
@@ -30,6 +33,7 @@ class HubRelayCommand extends Command
     protected $signature = 'signature:hub-relay
         {--once : Publish what is waiting, then stop}
         {--prune : Only delete published rows older than hub.events.keep_days}
+        {--check : Only check that nothing has waited longer than hub.events.alert_after}
         {--sleep=1 : Seconds to wait when nothing is waiting}';
 
     protected $description = 'Publish the hub\'s session and device events from the outbox to Kafka';
@@ -40,6 +44,10 @@ class HubRelayCommand extends Command
     {
         if ($this->option('prune')) {
             return $this->prune();
+        }
+
+        if ($this->option('check')) {
+            return $this->check();
         }
 
         if (config('signature.hub.events.driver', 'none') !== 'kafka') {
@@ -118,6 +126,33 @@ class HubRelayCommand extends Command
         $this->components->info("Deleted {$deleted} published event(s) older than {$days} day(s).");
 
         return self::SUCCESS;
+    }
+
+    /** Scheduled every five minutes with Kafka on: a relay that died, or a broker it can't reach. */
+    private function check(): int
+    {
+        $oldest = HubOutboxMessage::query()->whereNull('published_at')->orderBy('id')->first();
+        $after = max(1, (int) config('signature.hub.events.alert_after', 120));
+
+        if (! $oldest || $oldest->created_at === null || $oldest->created_at->gt(now()->subSeconds($after))) {
+            $waiting = HubOutboxMessage::query()->whereNull('published_at')->count();
+            $this->components->info("Relay is keeping up ({$waiting} waiting).");
+
+            return self::SUCCESS;
+        }
+
+        $waiting = HubOutboxMessage::query()->whereNull('published_at')->count();
+        $age = (int) $oldest->created_at->diffInSeconds(now(), true);
+
+        logger()->error('Hub events are not being published: is signature:hub-relay running, and can it reach Kafka?', [
+            'waiting' => $waiting,
+            'oldest_event' => $oldest->event_id,
+            'oldest_seconds' => $age,
+            'last_error' => $oldest->last_error,
+        ]);
+        $this->components->error("{$waiting} event(s) waiting; the oldest for {$age}s.".($oldest->last_error ? " Last error: {$oldest->last_error}" : ''));
+
+        return self::FAILURE;
     }
 
     /** Finish the row in hand on SIGTERM / SIGINT, so the supervisor's restart doesn't publish it twice. */

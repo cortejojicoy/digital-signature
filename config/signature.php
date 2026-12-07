@@ -829,31 +829,44 @@ return [
             ],
         ],
 
-        // Session and device events for other apps (docs/hub/sessions.md).
+        // Session, device and signature events for other apps (docs/hub/sessions.md).
         //   driver none   no outbox, no relay
         //   driver kafka  written to the outbox, published by
         //                 `php artisan signature:hub-relay` (needs
         //                 mateusjunges/laravel-kafka and its config/kafka.php)
         // Webhooks: also send session.ended / session.revoked to holder apps
         // over the existing signed webhooks, for apps without broker access.
+        // webhooks_from (with driver kafka): `hub` writes webhooks as events
+        // happen, as before; `kafka` leaves it to `signature:hub-webhook-feed`,
+        // which reads the topics, so every event has one source (phase 4).
         'events' => [
             'driver'   => env('SIGNATURE_HUB_EVENTS_DRIVER', 'none'),
             'topics'   => [
-                'session' => env('SIGNATURE_HUB_TOPIC_SESSION', 'SIGNATURE_HUB.LIVE.session'),
-                'device'  => env('SIGNATURE_HUB_TOPIC_DEVICE', 'SIGNATURE_HUB.LIVE.device'),
+                'session'   => env('SIGNATURE_HUB_TOPIC_SESSION', 'SIGNATURE_HUB.LIVE.session'),
+                'device'    => env('SIGNATURE_HUB_TOPIC_DEVICE', 'SIGNATURE_HUB.LIVE.device'),
+                'signature' => env('SIGNATURE_HUB_TOPIC_SIGNATURE', 'SIGNATURE_HUB.LIVE.signature'),
             ],
-            'webhooks'  => (bool) env('SIGNATURE_HUB_SESSION_WEBHOOKS', true),
+            'webhooks'      => (bool) env('SIGNATURE_HUB_SESSION_WEBHOOKS', true),
+            'webhooks_from' => env('SIGNATURE_HUB_WEBHOOKS_FROM', 'hub'),
+            'feed_group'    => env('SIGNATURE_HUB_WEBHOOK_FEED_GROUP', 'signature-hub-webhooks'),
             'batch'     => 100,  // outbox rows the relay sends per pass
             'keep_days' => 7,    // published rows are pruned after this many days
+            'alert_after' => 120, // seconds the oldest unsent row may wait before `--check` fails
         ],
 
         // ── client mode: hub session events ──────────────────────────────
         // `php artisan signature:hub-consume` reads the hub's session topic
         // and ends this app's sessions that came from a hub session that
         // ended. The group id is this app's own (one per app, never shared).
+        // With `signatures` on, it also reads the signature topic
+        // (signature.updated / .revoked / .flagged, person.separated) in place
+        // of those webhooks; ask the hub admin to mark the app as reading
+        // Kafka (`signature:hub-app-delivery <app> kafka`) so they stop.
         'consumer' => [
-            'group_id' => env('SIGNATURE_HUB_CONSUMER_GROUP_ID'),
-            'topic'    => env('SIGNATURE_HUB_TOPIC_SESSION', 'SIGNATURE_HUB.LIVE.session'),
+            'group_id'        => env('SIGNATURE_HUB_CONSUMER_GROUP_ID'),
+            'topic'           => env('SIGNATURE_HUB_TOPIC_SESSION', 'SIGNATURE_HUB.LIVE.session'),
+            'signatures'      => (bool) env('SIGNATURE_HUB_CONSUME_SIGNATURES', false),
+            'signature_topic' => env('SIGNATURE_HUB_TOPIC_SIGNATURE', 'SIGNATURE_HUB.LIVE.signature'),
         ],
     ],
 
