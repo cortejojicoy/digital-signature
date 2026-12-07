@@ -20,6 +20,7 @@ class RunMigration implements InstallStep
         'digital_signatures', 'signature_positions', 'digital_signature_requests',
         'digital_signature_delegations', 'digital_signature_audits', 'digital_pdf_template_slots',
         'digital_signature_agent_pairings', 'digital_signature_agent_tokens', 'digital_signature_agent_jobs',
+        'digital_signature_rfid_cards',
         'digital_signature_user_preferences',
         'digital_signature_feature_access',
         'digital_signature_identities',
@@ -37,6 +38,8 @@ class RunMigration implements InstallStep
         'digital_signature_hub_events',
         'digital_signature_hub_documents',
         'digital_signature_hub_document_versions',
+        'digital_signature_hub_sessions', 'digital_signature_hub_handoffs', 'digital_signature_hub_outbox',
+        'digital_signature_hub_client_sessions',
     ];
 
     public function label(): string
